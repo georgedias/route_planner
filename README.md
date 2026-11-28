@@ -56,6 +56,32 @@ docker compose exec -T postgres psql -U planner -d endurance_route_planner < app
 
 The PostGIS extension is enabled automatically for a fresh Docker volume. The database is optional and is not used by local mode.
 
+### How to start Hosted Mode in Develpoment
+
+We need Docker running before starting the API.
+
+#### Normal startup sequence are:
+
+**Terminal 1 — Database (Docker)**
+
+```bash
+docker start endurance-route-planner-postgres
+```
+
+**Terminal 2 — API**
+
+```bash
+cd /d E:\route_planner
+npm run dev:api
+```
+
+**Terminal 3 — Frontend**
+
+```bash
+cd /d E:\route_planner
+npm run dev
+```
+
 ## Application Settings (Vite and Database)
 
 | Variable            | Correct location | Reason                             |
@@ -113,7 +139,7 @@ Hosted Mode requires the API server and frontend to run separately.
 **Important:**
 
 `VITE_APP_MODE` and `VITE_API_BASE_URL` are Vite environment variables. They must be configured before building the frontend so their values are included in the production build.
-These variables are configure in the `apps/web/.env.developement.local` and `apps/web/.env.hosted.local` files.
+These variables are configure in the `apps/web/.env.development.local` and `apps/web/.env.hosted.local` files.
 
 ## Architecture and compatibility
 
@@ -135,4 +161,20 @@ These variables are configure in the `apps/web/.env.developement.local` and `app
 
 ## Hosted deployment notes
 
-The NestJS container must be built from the repository root using `docker build -f apps/api/Dockerfile .`. Set `DATABASE_URL`, `DATABASE_SSL`, `WEB_ORIGIN`, and `PORT` in the hosting environment. Do not deploy the API publicly until authentication, authorization, account isolation, secure session handling, migrations, and operational backups are implemented.
+The NestJS container must be built from the repository root using `docker build -f apps/api/Dockerfile .`. Set `DATABASE_URL`, `DATABASE_SSL`, `WEB_ORIGIN`, and `PORT` in the hosting environment. The Ride with GPS integration has its own encrypted OAuth session cookie, but this does not implement Endurance Route Planner account authentication or hosted route persistence. Do not treat the broader API as a production multi-tenant route backend until those features, migrations, and operational backups are implemented.
+
+## Ride with GPS import-only integration
+
+Ride with GPS account connection is performed by the NestJS API, not by the browser. The browser receives only an encrypted, HttpOnly session cookie; the OAuth access token and client secret are never exposed to Vue code. The integration exposes read-only route listing and route-detail retrieval. It deliberately has no route create, update, delete, upload, or synchronization operations.
+
+### Ride with GPS developer setup
+
+1. Create an OAuth API client in your Ride with GPS developer settings. Configure its redirect URI to exactly match `RWGPS_REDIRECT_URI`.
+2. Configure the following variables on the secure API host (never in frontend `VITE_*` variables): `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY`, and `RWGPS_STATE_SECRET`.
+3. Generate two independent secrets with `openssl rand -base64 32`. Use one for `RWGPS_SESSION_ENCRYPTION_KEY` and one for `RWGPS_STATE_SECRET`.
+4. Set `WEB_ORIGIN` to the exact frontend origin(s), comma-separated if required. The OAuth return URL should be the frontend origin/root. Deploy the API behind HTTPS.
+5. For the deployed Local Mode frontend, set `VITE_API_BASE_URL` to the HTTPS API base, for example `https://api.example.com/api/v1`, then rebuild the frontend. For local development, `/api/v1` uses the Vite proxy and the local Nest API.
+
+The frontend and API should be on the same site (for example `app.example.com` and `api.example.com`) so the secure session cookie is available to credentialed API requests. Do not commit API secrets or production environment files.
+
+Imported track geometry and supported Ride with GPS points of interest are converted into the planner's route format. The active route is persisted by the existing Local Mode browser repository; it is not saved to the Ride with GPS account or to Hosted route storage.

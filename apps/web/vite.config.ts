@@ -8,7 +8,7 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      // Lets the hosted-mode frontend call a locally running NestJS API.
+      // Lets Local Mode and Hosted Mode development frontends call a local NestJS API.
       '/api/v1': {
         target: process.env.VITE_API_PROXY_TARGET || 'http://localhost:3000',
         changeOrigin: true,

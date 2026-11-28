@@ -6,27 +6,79 @@
   import { lineString, nearestPointOnLine } from '@turf/turf'
   import { useRouteStore } from './stores/routeStore'
   import { useAppSettingsStore } from './stores/settingsStore'
-  import { APPLICATION_MODE } from './config/runtimeMode'
+  import { API_BASE_URL, APPLICATION_MODE } from './config/runtimeMode'
   import { makeGpx } from './services/routeFiles'
+  import {
+    LocalRouteRepository,
+    type SavedLocalRoute,
+  } from './services/persistence/localRouteRepository'
   import { KM_PER_MILE } from './config/appConfig'
   import type { DistanceUnit, RouteCheckpoint, CheckpointType } from './types/route'
 
   const store = useRouteStore()
   const settings = useAppSettingsStore()
   const settingsOpen = ref(false)
+  const helpOpen = ref(false)
+  const myRoutesOpen = ref(false)
+  const rideWithGpsOpen = ref(false)
+  const rwgpsConnected = ref(false)
+  const rwgpsLoading = ref(false)
+  const rwgpsImportingId = ref<number | null>(null)
+  const rwgpsError = ref('')
+  const rwgpsNotice = ref('')
+  const rwgpsSearch = ref('')
+  const rwgpsPage = ref(1)
+  const rwgpsPageCount = ref(1)
+  const rwgpsRoutes = ref<
+    Array<{
+      id: number
+      name: string
+      distance?: number
+      elevation_gain?: number
+      updated_at?: string
+    }>
+  >([])
+  const savedLocalRoutes = ref<SavedLocalRoute[]>([])
+  const savedRouteName = ref('')
+  const savedRoutesLoading = ref(false)
+  const savedRoutesError = ref('')
+  const localRouteRepository = new LocalRouteRepository()
+  const printSetupOpen = ref(false)
+  const includePrintSheetName = ref(false)
+  const printSheetName = ref(store.route.name)
+  const selectedCheckpointIds = ref<string[]>([])
+  const selectedPrintFields = ref<PrintField[]>(['distance', 'arrival', 'departure'])
+  type PrintField =
+    | 'distance'
+    | 'arrival'
+    | 'departure'
+    | 'type'
+    | 'name'
+    | 'segmentSpeed'
+    | 'segmentDistance'
+    | 'weekday'
+    | 'stop'
+  const printFieldOptions: { key: PrintField; label: string }[] = [
+    { key: 'distance', label: 'Acc Distance' },
+    { key: 'arrival', label: 'Est Arrival' },
+    { key: 'departure', label: 'Est Departure' },
+    { key: 'type', label: 'Chk Type' },
+    { key: 'segmentSpeed', label: 'Seg Speed' },
+    { key: 'segmentDistance', label: 'Dist Travelled' },
+    { key: 'weekday', label: 'Weekday' },
+    { key: 'stop', label: 'Stop Time' },
+  ]
 
   const settingsSpeedDisplay = computed({
     get: () =>
       Number(
         (
-          settings.defaultSpeedKmh /
-          (settings.defaultDistanceUnit === 'mi' ? KM_PER_MILE : 1)
+          settings.defaultSpeedKmh / (settings.defaultDistanceUnit === 'mi' ? KM_PER_MILE : 1)
         ).toFixed(2),
       ),
     set: (value: number) => {
       if (Number.isFinite(value) && value > 0) {
-        settings.defaultSpeedKmh =
-          value * (settings.defaultDistanceUnit === 'mi' ? KM_PER_MILE : 1)
+        settings.defaultSpeedKmh = value * (settings.defaultDistanceUnit === 'mi' ? KM_PER_MILE : 1)
       }
     },
   })
@@ -86,6 +138,313 @@
   const departureFor = (cp: RouteCheckpoint) => formatClock(scheduleFor(cp).departureMinutes)
   const dayFor = (cp: RouteCheckpoint) => scheduleFor(cp).day
   const checkpointRows = computed(() => store.orderedCheckpoints)
+  const selectedPrintCheckpoints = computed(() =>
+    checkpointRows.value.filter((cp) => selectedCheckpointIds.value.includes(cp.id)),
+  )
+  watch(
+    checkpointRows,
+    (rows) => {
+      const validIds = new Set(rows.map((cp) => cp.id))
+      selectedCheckpointIds.value = selectedCheckpointIds.value.filter((id) => validIds.has(id))
+      if (selectedCheckpointIds.value.length === 0 && rows.length > 0) {
+        selectedCheckpointIds.value = rows.map((cp) => cp.id)
+      }
+    },
+    { immediate: true },
+  )
+  const allCheckpointsSelected = computed(
+    () =>
+      checkpointRows.value.length > 0 &&
+      selectedPrintCheckpoints.value.length === checkpointRows.value.length,
+  )
+  function toggleAllCheckpoints(checked: boolean) {
+    selectedCheckpointIds.value = checked ? checkpointRows.value.map((cp) => cp.id) : []
+  }
+  function openRoutePlanner() {
+    settingsOpen.value = false
+    helpOpen.value = false
+    myRoutesOpen.value = false
+    rideWithGpsOpen.value = false
+  }
+  async function openMyRoutes() {
+    settingsOpen.value = false
+    helpOpen.value = false
+    myRoutesOpen.value = true
+    rideWithGpsOpen.value = false
+    await refreshSavedRoutes()
+  }
+  async function rwgpsRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await fetch(`${API_BASE_URL}/integrations/ridewithgps${path}`, {
+      ...init,
+      credentials: 'include',
+      headers: { accept: 'application/json', ...(init.headers || {}) },
+    })
+    const payload = (await response.json().catch(() => ({}))) as T & { message?: string | string[] }
+    if (!response.ok) {
+      const message = Array.isArray(payload.message) ? payload.message.join(', ') : payload.message
+      throw new Error(message || `Ride with GPS request failed (${response.status}).`)
+    }
+    return payload
+  }
+  async function openRideWithGps() {
+    settingsOpen.value = false
+    helpOpen.value = false
+    myRoutesOpen.value = false
+    rideWithGpsOpen.value = true
+    rwgpsError.value = ''
+    rwgpsNotice.value = ''
+    const callbackState = new URLSearchParams(window.location.search).get('rwgps')
+    if (callbackState) {
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+      if (callbackState === 'connected')
+        rwgpsNotice.value = 'Ride with GPS account connected successfully.'
+      else rwgpsError.value = 'Ride with GPS authorization was not completed.'
+    }
+    try {
+      const status = await rwgpsRequest<{ connected: boolean }>('/status')
+      rwgpsConnected.value = status.connected
+      if (status.connected) await loadRideWithGpsRoutes(1)
+    } catch (error) {
+      rwgpsError.value =
+        error instanceof Error ? error.message : 'Unable to check Ride with GPS connection.'
+    }
+  }
+  async function connectRideWithGps() {
+    rwgpsLoading.value = true
+    rwgpsError.value = ''
+    try {
+      const result = await rwgpsRequest<{ authorizationUrl: string }>('/connect')
+      window.location.assign(result.authorizationUrl)
+    } catch (error) {
+      rwgpsError.value =
+        error instanceof Error ? error.message : 'Unable to start Ride with GPS authorization.'
+      rwgpsLoading.value = false
+    }
+  }
+  async function disconnectRideWithGps() {
+    rwgpsLoading.value = true
+    try {
+      await rwgpsRequest<{ connected: boolean }>('/disconnect', {
+        method: 'POST',
+        headers: { 'x-erp-request': '1' },
+      })
+      rwgpsConnected.value = false
+      rwgpsRoutes.value = []
+      rwgpsNotice.value = 'Ride with GPS account disconnected.'
+    } catch (error) {
+      rwgpsError.value =
+        error instanceof Error ? error.message : 'Unable to disconnect Ride with GPS.'
+    } finally {
+      rwgpsLoading.value = false
+    }
+  }
+  async function loadRideWithGpsRoutes(page = 1) {
+    rwgpsLoading.value = true
+    rwgpsError.value = ''
+    try {
+      const query = new URLSearchParams({ page: String(page), search: rwgpsSearch.value.trim() })
+      const result = await rwgpsRequest<{
+        routes: typeof rwgpsRoutes.value
+        meta?: { pagination?: { page_count?: number } }
+      }>(`/routes?${query}`)
+      rwgpsRoutes.value = result.routes || []
+      rwgpsPage.value = page
+      rwgpsPageCount.value = Math.max(1, result.meta?.pagination?.page_count || 1)
+    } catch (error) {
+      rwgpsError.value =
+        error instanceof Error ? error.message : 'Unable to load your Ride with GPS routes.'
+      if (rwgpsError.value.toLowerCase().includes('connect your ride')) rwgpsConnected.value = false
+    } finally {
+      rwgpsLoading.value = false
+    }
+  }
+  function xmlEscape(value: string) {
+    return value.replace(
+      /[&<>"']/g,
+      (character) =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character] ||
+        character,
+    )
+  }
+  async function importRideWithGpsRoute(routeId: number) {
+    rwgpsImportingId.value = routeId
+    rwgpsError.value = ''
+    try {
+      const route = await rwgpsRequest<Record<string, unknown>>(`/routes/${routeId}`)
+      const track = Array.isArray(route.track_points)
+        ? (route.track_points as Array<Record<string, unknown>>)
+        : []
+      const coordinates = track.filter(
+        (point) =>
+          Number.isFinite(Number(point.x)) &&
+          Number.isFinite(Number(point.y)) &&
+          Math.abs(Number(point.x)) <= 180 &&
+          Math.abs(Number(point.y)) <= 90,
+      )
+      if (coordinates.length < 2)
+        throw new Error('This Ride with GPS route does not contain enough usable track points.')
+      const waypoints = (
+        Array.isArray(route.points_of_interest)
+          ? (route.points_of_interest as Array<Record<string, unknown>>)
+          : []
+      ).filter(
+        (point) =>
+          !['start', 'finish', 'segment_start', 'segment_end'].includes(
+            String(point.type || '').toLowerCase(),
+          ),
+      )
+      const trackXml = coordinates
+        .map(
+          (point) =>
+            `<trkpt lat="${Number(point.y)}" lon="${Number(point.x)}">${point.e !== null && point.e !== undefined && Number.isFinite(Number(point.e)) ? `<ele>${Number(point.e)}</ele>` : ''}</trkpt>`,
+        )
+        .join('')
+      const waypointXml = waypoints
+        .map((point) => {
+          const x = Number(point.lng ?? point.longitude ?? point.x)
+          const y = Number(point.lat ?? point.latitude ?? point.y)
+          if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 180 || Math.abs(y) > 90)
+            return ''
+          const name = String(point.name ?? point.title ?? 'Ride with GPS point of interest')
+          const pointType = String(point.type_name ?? point.type ?? '')
+          return `<wpt lat="${y}" lon="${x}"><name>${xmlEscape(name)}</name><type>${xmlEscape(pointType)}</type></wpt>`
+        })
+        .join('')
+      const gpx = `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="Endurance Route Planner"><metadata><name>${xmlEscape(String(route.name || 'Ride with GPS route'))}</name></metadata>${waypointXml}<trk><name>${xmlEscape(String(route.name || 'Ride with GPS route'))}</name><trkseg>${trackXml}</trkseg></trk></gpx>`
+      const file = new File(
+        [gpx],
+        `${String(route.name || 'ride-with-gps-route').replace(/[\/:*?"<>|]/g, '-')}.gpx`,
+        { type: 'application/gpx+xml' },
+      )
+      await store.importFile(file)
+      if (store.error) throw new Error(store.error)
+      store.route.source = 'ridewithgps'
+      store.setNotice(
+        `Imported “${store.route.name}” from Ride with GPS. The route is now stored in this browser.`,
+      )
+      rideWithGpsOpen.value = false
+      await nextTick()
+      fitRoute()
+    } catch (error) {
+      rwgpsError.value =
+        error instanceof Error ? error.message : 'Unable to import this Ride with GPS route.'
+    } finally {
+      rwgpsImportingId.value = null
+    }
+  }
+  async function refreshSavedRoutes() {
+    savedRoutesLoading.value = true
+    savedRoutesError.value = ''
+    try {
+      savedLocalRoutes.value = await localRouteRepository.listSavedRoutes()
+    } catch (error) {
+      savedRoutesError.value =
+        error instanceof Error ? error.message : 'Unable to load saved routes.'
+    } finally {
+      savedRoutesLoading.value = false
+    }
+  }
+  async function saveCurrentRouteToLibrary() {
+    const name = savedRouteName.value.trim() || store.route.name.trim()
+    if (!name) {
+      savedRoutesError.value = 'Enter a route name before saving.'
+      return
+    }
+    try {
+      savedRoutesError.value = ''
+      const snapshot = JSON.parse(JSON.stringify({ ...store.route, name })) as typeof store.route
+      await localRouteRepository.saveToLibrary(snapshot)
+      savedRouteName.value = ''
+      await refreshSavedRoutes()
+    } catch (error) {
+      savedRoutesError.value = error instanceof Error ? error.message : 'Unable to save this route.'
+    }
+  }
+  function openSavedRoute(entry: SavedLocalRoute) {
+    store.route = JSON.parse(JSON.stringify(entry.route))
+    store.setNotice(`Opened “${entry.route.name}” from My Routes.`)
+    openRoutePlanner()
+  }
+  async function renameSavedRoute(entry: SavedLocalRoute) {
+    const requested = window.prompt('Enter a new name for this route:', entry.route.name)
+    if (requested === null) return
+    const name = requested.trim()
+    if (!name) {
+      savedRoutesError.value = 'Route name cannot be empty.'
+      return
+    }
+    try {
+      await localRouteRepository.saveToLibrary({ ...entry.route, name }, entry.id)
+      await refreshSavedRoutes()
+    } catch (error) {
+      savedRoutesError.value =
+        error instanceof Error ? error.message : 'Unable to rename this route.'
+    }
+  }
+  async function duplicateSavedRoute(entry: SavedLocalRoute) {
+    try {
+      await localRouteRepository.saveToLibrary({
+        ...entry.route,
+        id: `copy-${Date.now()}`,
+        name: `${entry.route.name} (Copy)`,
+      })
+      await refreshSavedRoutes()
+    } catch (error) {
+      savedRoutesError.value =
+        error instanceof Error ? error.message : 'Unable to duplicate this route.'
+    }
+  }
+  async function deleteSavedRoute(entry: SavedLocalRoute) {
+    if (!window.confirm(`Delete “${entry.route.name}” from this browser's saved routes?`)) return
+    try {
+      await localRouteRepository.deleteSavedRoute(entry.id)
+      await refreshSavedRoutes()
+    } catch (error) {
+      savedRoutesError.value =
+        error instanceof Error ? error.message : 'Unable to delete this route.'
+    }
+  }
+  function exportSavedRoute(entry: SavedLocalRoute) {
+    const route = entry.route
+    const xml = makeGpx(route.name, route.coordinates, route.elevations, route.checkpoints, {
+      targetDistanceKm: route.targetDistanceKm,
+      timeLimitMinutes: route.timeLimitMinutes,
+      averageSpeedKmh: route.averageSpeedKmh,
+      speedMode: route.speedMode,
+      distanceUnit: route.distanceUnit,
+      startDate: route.startDate,
+      startTime: route.startTime,
+      clockFormat: route.clockFormat,
+    })
+    const url = URL.createObjectURL(new Blob([xml], { type: 'application/gpx+xml' }))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${route.name.replace(/[^a-z0-9-_]+/gi, '-').replace(/^-|-$/g, '') || 'route'}.gpx`
+    anchor.click()
+    URL.revokeObjectURL(url)
+  }
+  function openSettings() {
+    settingsOpen.value = true
+    helpOpen.value = false
+    myRoutesOpen.value = false
+    rideWithGpsOpen.value = false
+  }
+  function openHelp() {
+    settingsOpen.value = false
+    helpOpen.value = true
+    myRoutesOpen.value = false
+    rideWithGpsOpen.value = false
+  }
+  function openPrintSetup() {
+    printSetupOpen.value = true
+  }
+  async function printCheckpointCheatSheet() {
+    if (selectedPrintCheckpoints.value.length === 0 || selectedPrintFields.value.length === 0)
+      return
+    printSetupOpen.value = false
+    await nextTick()
+    window.print()
+  }
   // Convert the elevation profile into a compact SVG path for the chart preview.
   const elevationPath = computed(() => {
     const vals = store.route.elevations.filter((v): v is number => v !== null)
@@ -477,16 +836,22 @@
   // Keep the MapLibre instance mounted while Settings is open. Once the route
   // workspace is visible again, recalculate its dimensions so the map renders
   // correctly instead of retaining the zero-sized hidden layout.
-  watch(settingsOpen, async (isOpen) => {
-    if (isOpen) return
-    await nextTick()
-    window.requestAnimationFrame(() => {
-      if (!map || !mapReady.value) return
-      map.resize()
-      refreshMap()
-    })
+  watch(
+    [settingsOpen, helpOpen, myRoutesOpen, rideWithGpsOpen],
+    async ([isSettingsOpen, isHelpOpen, isMyRoutesOpen, isRideWithGpsOpen]) => {
+      if (isSettingsOpen || isHelpOpen || isMyRoutesOpen || isRideWithGpsOpen) return
+      await nextTick()
+      window.requestAnimationFrame(() => {
+        if (!map || !mapReady.value) return
+        map.resize()
+        refreshMap()
+      })
+    },
+  )
+  onMounted(() => {
+    initMap()
+    if (new URLSearchParams(window.location.search).has('rwgps')) void openRideWithGps()
   })
-  onMounted(() => initMap())
   onBeforeUnmount(() => map?.remove())
 </script>
 
@@ -500,45 +865,48 @@
       <nav>
         <a
           class="nav-action"
-          :class="{ active: !settingsOpen }"
-          @click="settingsOpen = false"
+          :class="{ active: !settingsOpen && !helpOpen && !myRoutesOpen && !rideWithGpsOpen }"
+          @click="openRoutePlanner"
           >⌖ Route Planner</a
         >
-        <a>▤ My Routes</a>
-        <a>↗ Ride with GPS</a>
-        <a
-          class="nav-action"
-          :class="{ active: settingsOpen }"
-          @click="settingsOpen = true"
-          >⚙ Settings</a
+        <a class="nav-action" :class="{ active: myRoutesOpen }" @click="openMyRoutes"
+          >▤ My Routes</a
         >
+        <a class="nav-action" :class="{ active: rideWithGpsOpen }" @click="openRideWithGps"
+          >↗ Ride with GPS</a
+        >
+        <a class="nav-action" :class="{ active: settingsOpen }" @click="openSettings">⚙ Settings</a>
+        <a class="nav-action" :class="{ active: helpOpen }" @click="openHelp">? Help</a>
       </nav>
       <div class="profile">
         <span class="mode-pill">{{
           APPLICATION_MODE === 'local' ? 'LOCAL MODE' : 'HOSTED MODE'
-        }}</span
-        ><span class="avatar">GP</span><span>Planner</span><span>⌄</span>
+        }}</span><span class="avatar">GP</span><span>Planner</span><span>⌄</span>
       </div>
     </header>
     <main v-if="settingsOpen" class="settings-page">
       <section class="settings-panel panel">
         <div class="panel-heading">⚙ Application Settings</div>
         <p class="settings-description">
-          Configure the default planning preferences used when creating or importing routes.
-          These settings do not change routes that are already loaded.
+          Configure the default planning preferences used when creating or importing routes. These
+          settings do not change routes that are already loaded.
         </p>
 
         <div class="settings-section">
           <h3>Distance and speed</h3>
-          <label>
-            Default distance unit
+          <label class="settings-row">
+            <span>Default distance unit:</span>
             <select v-model="settings.defaultDistanceUnit">
               <option value="mi">Miles (mi)</option>
               <option value="km">Kilometres (km)</option>
             </select>
           </label>
-          <label>
-            Default average speed ({{ settings.defaultDistanceUnit === 'mi' ? 'mph' : 'km/h' }})
+          <label class="settings-row settings-row-with-note">
+            <span
+              >Default average speed ({{
+                settings.defaultDistanceUnit === 'mi' ? 'mph' : 'km/h'
+              }}):</span
+            >
             <input
               v-model.number="settingsSpeedDisplay"
               type="number"
@@ -548,8 +916,8 @@
             />
             <small>Stored internally as {{ settings.defaultSpeedKmh.toFixed(2) }} km/h.</small>
           </label>
-          <label>
-            Default speed planning method
+          <label class="settings-row">
+            <span>Default speed planning method:</span>
             <select v-model="settings.defaultSpeedMode">
               <option value="overall">One overall average speed</option>
               <option value="split">Speed for each segment</option>
@@ -559,8 +927,8 @@
 
         <div class="settings-section">
           <h3>Time display</h3>
-          <label>
-            Default clock format
+          <label class="settings-row">
+            <span>Default clock format:</span>
             <select v-model="settings.defaultClockFormat">
               <option value="12h">12-hour (AM / PM)</option>
               <option value="24h">24-hour</option>
@@ -574,7 +942,448 @@
         </div>
       </section>
     </main>
-    <main v-show="!settingsOpen" class="workspace">
+    <main v-if="myRoutesOpen" class="my-routes-page">
+      <section class="my-routes-panel panel">
+        <div class="my-routes-heading">
+          <div>
+            <span class="section-label">ROUTE LIBRARY</span>
+            <h1>My Routes</h1>
+            <p>
+              Routes saved in this browser. They remain available in both Local and Hosted modes.
+            </p>
+          </div>
+          <span class="mode-pill">LOCAL STORAGE</span>
+        </div>
+        <div class="save-route-form">
+          <label
+            >Save current route to My Routes
+            <input
+              v-model="savedRouteName"
+              :placeholder="store.route.name || 'Enter a route name'"
+              @keyup.enter="saveCurrentRouteToLibrary"
+            />
+          </label>
+          <button class="primary-btn" @click="saveCurrentRouteToLibrary">Save Current Route</button>
+        </div>
+        <p v-if="savedRoutesError" class="saved-routes-error">{{ savedRoutesError }}</p>
+        <div class="saved-routes-toolbar">
+          <h2>
+            Saved locally <span>{{ savedLocalRoutes.length }}</span>
+          </h2>
+          <button class="secondary-btn" @click="refreshSavedRoutes">↻ Refresh</button>
+        </div>
+        <p v-if="savedRoutesLoading" class="saved-routes-empty">Loading saved routes…</p>
+        <div v-else-if="savedLocalRoutes.length === 0" class="saved-routes-empty">
+          <strong>No saved routes yet</strong>
+          <span
+            >Open a route in the planner and select Save Current Route to add it to this
+            library.</span
+          >
+        </div>
+        <div v-else class="saved-route-list">
+          <article v-for="entry in savedLocalRoutes" :key="entry.id" class="saved-route-card">
+            <div class="saved-route-info">
+              <h3>{{ entry.route.name }}</h3>
+              <p>
+                {{
+                  (entry.route.distanceUnit === 'mi'
+                    ? entry.route.distanceKm / 1.609344
+                    : entry.route.distanceKm
+                  ).toFixed(1)
+                }}
+                {{ entry.route.distanceUnit }} · {{ entry.route.checkpoints.length }} checkpoints
+              </p>
+              <small>Saved {{ new Date(entry.savedAt).toLocaleString() }} · This browser</small>
+            </div>
+            <span class="saved-route-source">LOCAL</span>
+            <div class="saved-route-actions">
+              <button class="primary-btn" @click="openSavedRoute(entry)">Open</button>
+              <button class="secondary-btn" @click="renameSavedRoute(entry)">Rename</button>
+              <button class="secondary-btn" @click="duplicateSavedRoute(entry)">Duplicate</button>
+              <button class="secondary-btn" @click="exportSavedRoute(entry)">Export GPX</button>
+              <button class="danger-btn" @click="deleteSavedRoute(entry)">Delete</button>
+            </div>
+          </article>
+        </div>
+        <div class="my-routes-footer">
+          <button class="secondary-btn" @click="openRoutePlanner">Back to Route Planner</button>
+        </div>
+      </section>
+    </main>
+    <main v-if="rideWithGpsOpen" class="my-routes-page">
+      <section class="my-routes-panel panel">
+        <div class="my-routes-heading">
+          <div>
+            <span class="section-label">EXTERNAL ROUTE IMPORT</span>
+            <h1>Ride with GPS</h1>
+            <p>
+              Connect your account to browse and import routes. Imported routes and planning data
+              stay in this browser.
+            </p>
+          </div>
+          <span class="mode-pill">IMPORT ONLY</span>
+        </div>
+        <div class="rwgps-privacy-note">
+          <strong>Import-only in this planner.</strong> We only retrieve routes you authorize us to
+          access. This application does not upload, edit, delete, or synchronize routes back to Ride
+          with GPS. Ride with GPS may describe its OAuth permission as access to read and modify
+          account content; this planner's integration only calls read and revoke operations.
+        </div>
+        <p v-if="rwgpsNotice" class="rwgps-success" role="status">{{ rwgpsNotice }}</p>
+        <p v-if="rwgpsError" class="saved-routes-error" role="alert">{{ rwgpsError }}</p>
+        <div v-if="!rwgpsConnected" class="rwgps-connect panel">
+          <h2>Connect your Ride with GPS account</h2>
+          <p>
+            You will be redirected to Ride with GPS to sign in and approve access. Your Ride with
+            GPS password is never entered into or stored by this planner.
+          </p>
+          <button class="primary-btn" :disabled="rwgpsLoading" @click="connectRideWithGps">
+            {{ rwgpsLoading ? 'Connecting…' : 'Connect to Ride with GPS' }}
+          </button>
+          <p class="rwgps-small">
+            An internet connection is required. Your imported routes remain stored locally in your
+            browser.
+          </p>
+        </div>
+        <div v-else>
+          <div class="saved-routes-toolbar">
+            <h2>Your Ride with GPS routes</h2>
+            <div class="rwgps-toolbar-actions">
+              <button
+                class="secondary-btn"
+                :disabled="rwgpsLoading"
+                @click="loadRideWithGpsRoutes(rwgpsPage)"
+              >
+                ↻ Refresh</button
+              ><button class="danger-btn" :disabled="rwgpsLoading" @click="disconnectRideWithGps">
+                Disconnect
+              </button>
+            </div>
+          </div>
+          <form class="rwgps-search" @submit.prevent="loadRideWithGpsRoutes(1)">
+            <input
+              v-model="rwgpsSearch"
+              type="search"
+              placeholder="Search your routes by name"
+            /><button class="secondary-btn" type="submit" :disabled="rwgpsLoading">Search</button>
+          </form>
+          <p v-if="rwgpsLoading" class="saved-routes-empty">Loading Ride with GPS routes…</p>
+          <div v-else-if="rwgpsRoutes.length === 0" class="saved-routes-empty">
+            <strong>No routes found</strong
+            ><span>Try another search or refresh your route list.</span>
+          </div>
+          <div v-else class="saved-route-list">
+            <article v-for="route in rwgpsRoutes" :key="route.id" class="saved-route-card">
+              <div class="saved-route-info">
+                <h3>{{ route.name }}</h3>
+                <p>
+                  {{
+                    route.distance
+                      ? `${(route.distance / 1000).toFixed(1)} km`
+                      : 'Distance unavailable'
+                  }}<span v-if="route.elevation_gain">
+                    · {{ Math.round(route.elevation_gain) }} m elevation gain</span
+                  >
+                </p>
+                <small>Ride with GPS route #{{ route.id }}</small>
+              </div>
+              <span class="saved-route-source">RWGPS</span>
+              <div class="saved-route-actions">
+                <button
+                  class="primary-btn"
+                  :disabled="rwgpsImportingId !== null"
+                  @click="importRideWithGpsRoute(route.id)"
+                >
+                  {{ rwgpsImportingId === route.id ? 'Importing…' : 'Import into Route Planner' }}
+                </button>
+              </div>
+            </article>
+          </div>
+          <div class="rwgps-pagination">
+            <button
+              class="secondary-btn"
+              :disabled="rwgpsPage <= 1 || rwgpsLoading"
+              @click="loadRideWithGpsRoutes(rwgpsPage - 1)"
+            >
+              Previous</button
+            ><span>Page {{ rwgpsPage }} of {{ rwgpsPageCount }}</span
+            ><button
+              class="secondary-btn"
+              :disabled="rwgpsPage >= rwgpsPageCount || rwgpsLoading"
+              @click="loadRideWithGpsRoutes(rwgpsPage + 1)"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+        <div class="my-routes-footer">
+          <button class="secondary-btn" @click="openRoutePlanner">Back to Route Planner</button>
+        </div>
+      </section>
+    </main>
+    <main v-if="helpOpen" class="help-page">
+      <section class="help-hero panel">
+        <span class="section-label">ENDURANCE ROUTE PLANNER</span>
+        <h1>Help &amp; User Guide</h1>
+        <p>
+          Learn how to build an endurance route plan, configure checkpoints, estimate ride timing,
+          and prepare a printable checkpoint cheat sheet.
+        </p>
+        <div class="help-quick-links">
+          <a href="#help-about">What it is (and isn't)</a>
+          <a href="#help-getting-started">Getting started</a>
+          <a href="#help-route-planning">Route planning</a>
+          <a href="#help-checkpoints">Checkpoints</a>
+          <a href="#help-speed-timing">Speed &amp; timing</a>
+          <a href="#help-files">GPX / TCX files</a>
+          <a href="#help-printing">Cheat sheet</a>
+          <a href="#help-settings">Settings</a>
+          <a href="#help-availability">Availability</a>
+        </div>
+      </section>
+
+      <div class="help-content">
+        <section id="help-about" class="help-section panel">
+          <h2>What is the Endurance Route Planner?</h2>
+          <p>
+            The Endurance Route Planner is a route-planning and split-scheduling tool designed
+            primarily for long-distance endurance cycling events, including randonneuring, brevets,
+            gravel events, and other ultra-distance rides. Its purpose is to help riders and event
+            planners build structured route plans and practical checkpoint cue sheets with
+            distances, planned speeds, estimated arrival and departure times, and rest durations.
+          </p>
+          <p>
+            The planner uses reactive calculations. When you change a route or checkpoint, move a
+            split, adjust a segment speed, or change a planned rest duration, the related distances
+            and schedule calculations update automatically. This makes it easier to compare pacing
+            and rest strategies and see how changes affect the planned schedule and estimated finish
+            time.
+          </p>
+          <h3>What it is designed to do</h3>
+          <ul>
+            <li>Organize an endurance route into manageable segments and checkpoints.</li>
+            <li>Plan overall or segment-by-segment average speeds and planned stops.</li>
+            <li>
+              Calculate estimated checkpoint arrival and departure times and projected finish time.
+            </li>
+            <li>Help prepare a compact, printable checkpoint cue sheet for use during an event.</li>
+          </ul>
+          <h3>What it is not</h3>
+          <ul>
+            <li>
+              It is not a turn-by-turn navigation system and does not provide live riding
+              directions.
+            </li>
+            <li>
+              It is not a live GPS tracker and does not monitor your actual position, speed, or
+              progress during a ride.
+            </li>
+            <li>
+              It is not an automatic road-routing service. It plans against the route geometry you
+              create or import; changing the target distance does not automatically create or
+              reroute a track.
+            </li>
+            <li>
+              It does not guarantee actual arrival times. Estimates are based on the speeds, start
+              time, distances, and stop durations entered into the plan. Weather, terrain, traffic,
+              mechanical issues, and rider condition can all affect real-world results.
+            </li>
+          </ul>
+          <p>
+            Use a dedicated navigation device or application for on-the-road guidance, and treat
+            this planner's timings as planning estimates rather than guarantees. Always verify your
+            route and event requirements before riding.
+          </p>
+        </section>
+
+        <section id="help-getting-started" class="help-section panel">
+          <h2>1. Getting started</h2>
+          <p>
+            The Route Planner brings your route, checkpoints, estimated schedule, elevation profile,
+            and ride summary together on one screen. You can start with the sample route or import a
+            GPX or TCX file.
+          </p>
+          <ol>
+            <li>Review or enter the route name, target distance, and time limit.</li>
+            <li>Choose miles or kilometres and set the ride start date and time.</li>
+            <li>Choose an overall average speed or plan a different speed for each segment.</li>
+            <li>Add or edit checkpoints, then review the estimated schedule and route summary.</li>
+          </ol>
+        </section>
+
+        <section id="help-route-planning" class="help-section panel">
+          <h2>2. Route planning and map</h2>
+          <ul>
+            <li>
+              <strong>Target distance</strong> is the distance you intend to plan for. It does not
+              reshape or reroute the imported track.
+            </li>
+            <li>
+              <strong>Map</strong> displays the route geometry and checkpoint locations. Select a
+              point on the route to add a Split at the nearest position on the existing track.
+            </li>
+            <li>
+              <strong>Fit route</strong> recentres the map so the route and checkpoints are visible.
+            </li>
+            <li>
+              <strong>Elevation profile</strong> displays available elevation data and estimated
+              total elevation gain. Some files do not contain elevation data.
+            </li>
+            <li>
+              <strong>Route summary</strong> shows route distance, elevation gain, riding time, stop
+              time, elapsed time, and whether the plan meets its configured limits.
+            </li>
+          </ul>
+        </section>
+
+        <section id="help-checkpoints" class="help-section panel">
+          <h2>3. Checkpoints</h2>
+          <p>Checkpoints define the places and distances used to calculate your schedule.</p>
+          <ul>
+            <li><strong>Split</strong> marks a point along the route without a planned stop.</li>
+            <li><strong>Rest stop</strong> adds a planned stop and its duration.</li>
+            <li>
+              <strong>Aid Station (A)</strong> marks a supply or control stop. Enter its planned
+              stop duration in the checkpoint editor.
+            </li>
+            <li>
+              <strong>Finish</strong> marks the end of the plan and is tied to the target distance.
+              It shows an estimated arrival, not a departure.
+            </li>
+          </ul>
+          <p>
+            Use the Edit control in the checkpoint list or table to change a checkpoint's name,
+            type, distance, segment speed, and stop duration where applicable. The Finish distance
+            follows the target distance. Checkpoint rows are ordered by their distance along the
+            plan.
+          </p>
+        </section>
+
+        <section id="help-speed-timing" class="help-section panel">
+          <h2>4. Speed and timing</h2>
+          <ul>
+            <li>
+              <strong>Overall speed</strong> applies one average riding speed across the route.
+            </li>
+            <li>
+              <strong>Speed for each segment</strong> lets you enter a speed for each leg ending at
+              a checkpoint. The calculated overall average updates from the segment riding times and
+              planned stops.
+            </li>
+            <li>
+              <strong>Riding average</strong> reflects moving time.
+              <strong>Elapsed average</strong> includes planned stop time.
+            </li>
+            <li>
+              Estimated arrival and departure times use the ride start date/time, segment speeds,
+              and planned checkpoint stops. Finish has an arrival time only.
+            </li>
+            <li>
+              Choose a 12-hour or 24-hour clock display. Route distance and speed values are
+              displayed using the selected miles or kilometres setting.
+            </li>
+          </ul>
+        </section>
+
+        <section id="help-files" class="help-section panel">
+          <h2>5. Importing and exporting routes</h2>
+          <ul>
+            <li>
+              <strong>Import</strong> accepts GPX and TCX route files. Track geometry and supported
+              named waypoints are read from the file.
+            </li>
+            <li>
+              <strong>Export GPX</strong> downloads the current route with checkpoint waypoints.
+              Planner-specific GPX extensions preserve supported checkpoint and planning details
+              when the file is imported again into this application.
+            </li>
+            <li>
+              Imported route geometry is preserved when you change the target distance; the
+              application does not automatically reroute the track.
+            </li>
+          </ul>
+          <p>
+            For best results, use a route file that contains track points and, when available,
+            elevation data.
+          </p>
+        </section>
+
+        <section id="help-printing" class="help-section panel">
+          <h2>6. Checkpoint cheat sheet</h2>
+          <ol>
+            <li>Select <strong>Print checkpoints</strong> above the Checkpoint Details table.</li>
+            <li>
+              All checkpoints are selected initially. Use the individual checkboxes or Select all
+              checkpoints to choose what to print.
+            </li>
+            <li>Optionally include a sheet title and choose which information fields to show.</li>
+            <li>
+              Checkpoint names are off by default to keep the printed strips compact. Enable Include
+              checkpoint name if you want them shown.
+            </li>
+            <li>
+              Estimated Arrival and Acc Distance are selected by default, along with Estimated
+              Departure. Finish strips automatically omit Estimated Departure.
+            </li>
+            <li>
+              Select Print and use your browser's print dialog. The layout is designed for US Letter
+              paper; check the print preview and scaling before printing.
+            </li>
+          </ol>
+          <p>Printed distances and times follow the current route's unit and clock settings.</p>
+        </section>
+
+        <section id="help-settings" class="help-section panel">
+          <h2>7. Application settings</h2>
+          <p>
+            Settings control the defaults used when creating or importing routes. They do not
+            overwrite the settings of a route that is already open.
+          </p>
+          <ul>
+            <li>Default distance unit: miles or kilometres.</li>
+            <li>Default average speed: the starting speed for a new route.</li>
+            <li>Default speed planning method: one overall speed or speed for each segment.</li>
+            <li>Default clock format: 12-hour or 24-hour.</li>
+          </ul>
+          <p>Use Restore defaults to return application preferences to their original values.</p>
+        </section>
+
+        <section id="help-availability" class="help-section panel">
+          <h2>8. Current availability and planned features</h2>
+          <ul>
+            <li>
+              <strong>Local mode:</strong> the active route is saved in this browser's local storage
+              database (IndexedDB, with a localStorage fallback). It is available again when you
+              reopen the application in the same browser profile and at the same local address.
+            </li>
+            <li><strong>GPX / TCX:</strong> route import is available; GPX export is available.</li>
+            <li>
+              <strong>Ride with GPS:</strong> account connection and route import are available when
+              the secure integration API is configured. Imported routes are saved locally in this
+              browser. Exporting or modifying Ride with GPS routes is not supported.
+            </li>
+            <li>
+              <strong>My Routes:</strong> locally saved route library is available in this browser.
+              Hosted route storage and transfers are planned.
+            </li>
+            <li>
+              <strong>Hosted mode:</strong> the API/database foundation exists, but account
+              authentication and hosted route saving/loading are not implemented. Do not assume
+              routes are being saved to a hosted account.
+            </li>
+            <li>
+              <strong>Places along route:</strong> points-of-interest search is planned and is not
+              active yet.
+            </li>
+          </ul>
+        </section>
+      </div>
+      <div class="help-footer-actions">
+        <button class="secondary-btn" @click="openRoutePlanner">Back to Route Planner</button>
+        <button class="primary-btn" @click="openSettings">Open Settings</button>
+      </div>
+    </main>
+    <main v-show="!settingsOpen && !helpOpen && !myRoutesOpen" class="workspace">
       <aside class="sidebar panel">
         <div class="panel-heading">
           <span>⚙</span> Route configuration <small>{{ sourceLabel }}</small>
@@ -655,12 +1464,7 @@
         <div class="import-actions">
           <button type="button" :disabled="uploadingRoute" @click="openFilePicker">
             <b>⇧</b>{{ uploadingRoute ? 'Importing…' : 'Upload GPX / TCX' }}</button
-          ><button
-            disabled
-            title="Ride with GPS connection will be available through the local companion service or hosted account integration"
-          >
-            <b>↗</b>Ride with GPS
-          </button>
+          ><button type="button" @click="openRideWithGps"><b>↗</b>Ride with GPS</button>
         </div>
         <input
           ref="fileInput"
@@ -688,8 +1492,7 @@
           <div v-for="(cp, index) in checkpointRows" :key="cp.id" class="checkpoint-item">
             <span class="drag">⠿</span><i class="dot" :class="cp.type"></i>
             <div class="checkpoint-info">
-              <strong>{{ cp.name }}</strong
-              ><small
+              <strong>{{ cp.name }}</strong><small
                 >{{ displayDistance(cp.distanceKm) }} {{ unitLabel }} · ETA
                 {{ arrivalFor(cp) }}</small
               >
@@ -772,8 +1575,18 @@
           <div v-else class="empty-chart">Elevation data is not available in this route file.</div>
         </div>
         <div class="table-panel panel">
-          <div class="panel-heading">
-            Checkpoint details <span class="muted">{{ checkpointRows.length }} checkpoints</span>
+          <div class="panel-heading checkpoint-table-heading">
+            <span
+              >Checkpoint details
+              <span class="muted">{{ checkpointRows.length }} checkpoints</span></span
+            >
+            <button
+              class="secondary-btn print-open-btn"
+              :disabled="checkpointRows.length === 0"
+              @click="openPrintSetup"
+            >
+              Print checkpoints
+            </button>
           </div>
           <div class="table-scroll">
             <table>
@@ -806,7 +1619,7 @@
                   <td>{{ dayFor(cp) }}</td>
                   <td>{{ arrivalFor(cp) }}</td>
                   <td>{{ cp.restDurationMinutes ? cp.restDurationMinutes + ' min' : '—' }}</td>
-                  <td>{{ departureFor(cp) }}</td>
+                  <td>{{ cp.type === 'finish' ? '—' : departureFor(cp) }}</td>
                   <td><button class="table-edit" @click="editCheckpoint(cp)">Edit</button></td>
                 </tr>
                 <tr v-if="checkpointRows.length === 0">
@@ -866,8 +1679,7 @@
             <div>
               <strong>{{
                 store.withinConstraints ? 'Plan meets limits' : 'Plan needs adjustment'
-              }}</strong
-              ><small>{{
+              }}</strong><small>{{
                 !store.distanceWithinTarget
                   ? 'Route is ' +
                     displayDistance(store.distanceKm - store.route.targetDistanceKm) +
@@ -921,7 +1733,7 @@
         </div>
       </aside>
     </main>
-    <footer v-if="!settingsOpen" class="bottom-bar">
+    <footer v-if="!settingsOpen && !helpOpen && !myRoutesOpen" class="bottom-bar">
       <div class="status"><span class="status-dot"></span>{{ store.error || store.notice }}</div>
       <div class="footer-actions">
         <button @click="fitRoute">◎ Fit route</button
@@ -1025,81 +1837,519 @@
       </section>
     </div>
     <div v-if="mapError" class="toast">{{ mapError }}</div>
+    <div v-if="printSetupOpen" class="modal-backdrop" @click.self="printSetupOpen = false">
+      <section
+        class="print-setup-modal panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="print-setup-title"
+      >
+        <div class="modal-heading">
+          <div>
+            <span class="section-label">CYCLING CHEAT SHEET</span>
+            <h2 id="print-setup-title">Print checkpoints</h2>
+            <p>
+              All checkpoints are selected by default. Choose which checkpoints and information to
+              include.
+            </p>
+          </div>
+          <button
+            class="modal-close"
+            aria-label="Close print setup"
+            @click="printSetupOpen = false"
+          >
+            ×
+          </button>
+        </div>
+        <div class="print-sheet-name-section">
+          <label class="print-check-label"
+            ><input v-model="includePrintSheetName" type="checkbox" /> Include a sheet name</label
+          >
+          <input
+            v-model="printSheetName"
+            class="print-sheet-name-input"
+            type="text"
+            maxlength="80"
+            placeholder="Enter a title for the printed sheet"
+            :disabled="!includePrintSheetName"
+          />
+          <small class="muted">The title will appear at the top of the printed page.</small>
+        </div>
+        <div class="print-selection-actions">
+          <label class="print-check-label"
+            ><input
+              type="checkbox"
+              :checked="allCheckpointsSelected"
+              @change="toggleAllCheckpoints(($event.target as HTMLInputElement).checked)"
+            />
+            Select all checkpoints</label
+          >
+          <span class="muted">{{ selectedPrintCheckpoints.length }} selected</span>
+        </div>
+        <div class="print-checkpoint-list">
+          <label v-for="cp in checkpointRows" :key="cp.id" class="print-check-label">
+            <input v-model="selectedCheckpointIds" type="checkbox" :value="cp.id" />
+            <span>{{ cp.name }}</span><small
+              >{{ displayDistance(cp.distanceKm) }} {{ unitLabel }}</small
+            >
+          </label>
+        </div>
+        <div class="print-fields-section">
+          <div class="print-fields-heading">
+            <h3>Information to print</h3>
+            <label class="print-check-label print-name-option">
+              <input v-model="selectedPrintFields" type="checkbox" value="name" />
+              Include checkpoint name
+            </label>
+          </div>
+          <div class="print-fields-grid">
+            <label v-for="field in printFieldOptions" :key="field.key" class="print-check-label">
+              <input v-model="selectedPrintFields" type="checkbox" :value="field.key" />{{
+                field.label
+              }}
+            </label>
+          </div>
+          <small class="muted"
+            >Checkpoint names are off by default to keep the cheat sheet compact. Accumulated
+            distance, estimated arrival and estimated departure are selected by default; Finish
+            checkpoints show arrival only.</small
+          >
+        </div>
+        <div class="modal-actions">
+          <button class="secondary-btn" @click="printSetupOpen = false">Cancel</button>
+          <button
+            class="primary-btn"
+            :disabled="selectedPrintCheckpoints.length === 0 || selectedPrintFields.length === 0"
+            @click="printCheckpointCheatSheet"
+          >
+            Print {{ selectedPrintCheckpoints.length }} checkpoints
+          </button>
+        </div>
+      </section>
+    </div>
+    <section class="print-sheet" aria-hidden="true">
+      <header v-if="includePrintSheetName && printSheetName.trim()" class="print-sheet-header">
+        <strong>{{ printSheetName.trim() }}</strong
+        ><span>CHECKPOINT CHEAT SHEET</span>
+      </header>
+      <article v-for="cp in selectedPrintCheckpoints" :key="cp.id" class="print-strip">
+        <div class="print-strip-heading">
+          <strong v-if="selectedPrintFields.includes('name')">{{ cp.name }}</strong
+          ><span>{{ typeLabel(cp.type) }}</span>
+        </div>
+        <div class="print-strip-values">
+          <div
+            v-for="field in printFieldOptions.filter(
+              (item) =>
+                selectedPrintFields.includes(item.key) &&
+                item.key !== 'name' &&
+                (item.key !== 'departure' || cp.type !== 'finish'),
+            )"
+            :key="field.key"
+            class="print-strip-value"
+          >
+            <span>{{ field.label }}</span>
+            <strong v-if="field.key === 'distance'"
+              >{{ displayDistance(cp.distanceKm) }} {{ unitLabel }}</strong
+            >
+            <strong v-else-if="field.key === 'arrival'">{{ arrivalFor(cp) }}</strong>
+            <strong v-else-if="field.key === 'departure'">{{ departureFor(cp) }}</strong>
+            <strong v-else-if="field.key === 'type'">{{ typeLabel(cp.type) }}</strong>
+            <strong v-else-if="field.key === 'segmentSpeed'">{{ segmentSpeedFor(cp) }}</strong>
+            <strong v-else-if="field.key === 'segmentDistance'"
+              >{{ segmentDistanceDisplay(cp) }} {{ unitLabel }}</strong
+            >
+            <strong v-else-if="field.key === 'weekday'">{{ dayFor(cp) }}</strong>
+            <strong v-else-if="field.key === 'stop'">{{
+              cp.restDurationMinutes ? cp.restDurationMinutes + ' min' : '—'
+            }}</strong>
+          </div>
+        </div>
+      </article>
+    </section>
   </div>
 </template>
 
-
 <style scoped>
-/* Only the two working navigation destinations advertise clickability. */
-.topbar nav .nav-action {
-  cursor: pointer;
-}
+  /* Only the two working navigation destinations advertise clickability. */
+  .topbar nav .nav-action {
+    cursor: pointer;
+  }
 
-.settings-page {
-  width: min(760px, calc(100% - 40px));
-  margin: 32px auto;
-  padding-bottom: 32px;
-}
-
-.settings-panel {
-  display: grid;
-  gap: 20px;
-  padding: 24px;
-}
-
-.settings-description {
-  margin: 0;
-  color: var(--muted, #9aa8b7);
-  line-height: 1.55;
-}
-
-.settings-section {
-  display: grid;
-  gap: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border, #263748);
-}
-
-.settings-section h3 {
-  margin: 0;
-  font-size: 1rem;
-}
-
-.settings-section label {
-  display: grid;
-  gap: 7px;
-}
-
-.settings-section input,
-.settings-section select {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 40px;
-}
-
-.settings-section small {
-  color: var(--muted, #9aa8b7);
-}
-
-.settings-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-  padding-top: 8px;
-}
-
-@media (max-width: 560px) {
   .settings-page {
-    width: calc(100% - 24px);
-    margin: 16px auto;
+    width: min(760px, calc(100% - 40px));
+    margin: 32px auto;
+    padding-bottom: 32px;
+  }
+
+  .help-page {
+    width: min(1000px, calc(100% - 40px));
+    margin: 28px auto 40px;
+    padding-bottom: 24px;
+  }
+
+  .help-hero {
+    padding: 28px;
+    margin-bottom: 18px;
+  }
+
+  .help-hero h1 {
+    margin: 8px 0;
+    font-size: clamp(1.6rem, 3vw, 2.2rem);
+  }
+
+  .help-hero p {
+    max-width: 720px;
+    margin: 0;
+    color: var(--muted, #9aa8b7);
+    line-height: 1.6;
+  }
+
+  .help-quick-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 20px;
+  }
+
+  .help-quick-links a {
+    display: inline-flex;
+    padding: 7px 11px;
+    border: 1px solid var(--border, #263748);
+    border-radius: 999px;
+    color: var(--text, inherit);
+    text-decoration: none;
+    font-size: 0.85rem;
+  }
+
+  .help-quick-links a:hover {
+    border-color: var(--accent, #36c98b);
+  }
+
+  .help-content {
+    display: grid;
+    gap: 14px;
+  }
+
+  .help-section {
+    padding: 22px 26px;
+    scroll-margin-top: 20px;
+  }
+
+  .help-section h2 {
+    margin: 0 0 12px;
+    font-size: 1.12rem;
+  }
+
+  .help-section p,
+  .help-section li {
+    color: var(--muted, #9aa8b7);
+    line-height: 1.65;
+  }
+
+  .help-section p {
+    margin: 8px 0;
+  }
+
+  .help-section ul,
+  .help-section ol {
+    display: grid;
+    gap: 7px;
+    margin: 10px 0;
+    padding-left: 22px;
+  }
+
+  .help-section strong {
+    color: var(--text, #e8eef5);
+  }
+
+  .help-footer-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 18px;
   }
 
   .settings-panel {
-    padding: 16px;
+    display: grid;
+    gap: 20px;
+    padding: 24px;
+  }
+
+  .settings-description {
+    margin: 0;
+    color: var(--muted, #9aa8b7);
+    line-height: 1.55;
+  }
+
+  .settings-section {
+    display: grid;
+    gap: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border, #263748);
+  }
+
+  .settings-section h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+
+  .settings-section label {
+    display: grid;
+    gap: 7px;
+  }
+
+  .settings-section input,
+  .settings-section select {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 40px;
+  }
+
+  .settings-section small {
+    color: var(--muted, #9aa8b7);
   }
 
   .settings-actions {
-    flex-wrap: wrap;
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    padding-top: 8px;
   }
-}
+
+  /* Optional title for the printed checkpoint sheet */
+  .print-sheet-name-section {
+    display: grid;
+    gap: 8px;
+    margin: 14px 0;
+  }
+  .print-sheet-name-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--border-color, #cbd5e1);
+    border-radius: 8px;
+    font: inherit;
+  }
+  .print-sheet-name-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  /* Checkpoint print setup */
+  .checkpoint-table-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .print-open-btn {
+    white-space: nowrap;
+  }
+  .checkpoint-select {
+    width: 16px;
+    height: 16px;
+    accent-color: #16865b;
+  }
+  .print-sheet {
+    display: none;
+  }
+  .print-setup-modal {
+    width: min(680px, calc(100vw - 32px));
+    max-height: min(88vh, 900px);
+    overflow-y: auto;
+    padding: 24px;
+  }
+  .print-selection-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border, #263748);
+  }
+  .print-checkpoint-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 12px 0;
+  }
+  .print-check-label {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    font-size: 0.9rem;
+  }
+  .print-check-label input {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    accent-color: #16865b;
+  }
+  .print-check-label span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .print-check-label small {
+    margin-left: auto;
+    white-space: nowrap;
+    color: var(--muted, #9aa8b7);
+  }
+  .print-fields-section {
+    display: grid;
+    gap: 12px;
+    padding: 16px 0;
+    border-top: 1px solid var(--border, #263748);
+  }
+  .print-fields-section h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+  .print-fields-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .print-name-option {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  .print-fields-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 16px;
+  }
+  @media (max-width: 560px) {
+    .print-checkpoint-list,
+    .print-fields-grid {
+      grid-template-columns: 1fr;
+    }
+    .print-fields-heading {
+      align-items: flex-start;
+      flex-wrap: wrap;
+    }
+    .print-name-option {
+      margin-left: 0;
+      white-space: normal;
+    }
+    .checkpoint-table-heading {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+  }
+  @media print {
+    @page {
+      size: letter portrait;
+      margin: 0.35in;
+    }
+    html,
+    body {
+      background: #fff !important;
+      color: #000 !important;
+    }
+    .app-shell > :not(.print-sheet) {
+      display: none !important;
+    }
+    .app-shell {
+      display: block !important;
+      width: 100% !important;
+      min-height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #fff !important;
+    }
+    .print-sheet {
+      display: block !important;
+      color: #000 !important;
+      font-family: Arial, Helvetica, sans-serif;
+    }
+    .print-sheet-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin-bottom: 12px;
+      padding-bottom: 6px;
+      border-bottom: 2px solid #000;
+      font-size: 10pt;
+      text-transform: uppercase;
+    }
+    .print-sheet-header span {
+      font-size: 8pt;
+      letter-spacing: 1px;
+    }
+    .print-strip {
+      break-inside: avoid;
+      page-break-inside: avoid;
+      border: 1px dashed #555;
+      margin: 0 0 8px;
+      padding: 8px 10px;
+    }
+    .print-strip-heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .print-strip-heading strong {
+      font-size: 13pt;
+      text-transform: uppercase;
+    }
+    .print-strip-heading span {
+      font-size: 8pt;
+      text-transform: uppercase;
+    }
+    .print-strip-values {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 22px;
+    }
+    .print-strip-value {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 1.15in;
+    }
+    .print-strip-value span {
+      font-size: 7pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+    .print-strip-value strong {
+      font-size: 16pt;
+      line-height: 1.1;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .settings-page,
+    .help-page {
+      width: calc(100% - 24px);
+      margin: 16px auto;
+    }
+
+    .help-hero,
+    .help-section {
+      padding: 16px;
+    }
+
+    .help-footer-actions {
+      flex-wrap: wrap;
+    }
+
+    .settings-panel {
+      padding: 16px;
+    }
+
+    .settings-actions {
+      flex-wrap: wrap;
+    }
+  }
 </style>

@@ -178,3 +178,9 @@ Ride with GPS account connection is performed by the NestJS API, not by the brow
 The frontend and API should be on the same site (for example `app.example.com` and `api.example.com`) so the secure session cookie is available to credentialed API requests. Do not commit API secrets or production environment files.
 
 Imported track geometry and supported Ride with GPS points of interest are converted into the planner's route format. The active route is persisted by the existing Local Mode browser repository; it is not saved to the Ride with GPS account or to Hosted route storage.
+
+## Rest Stop Discovery (preview)
+
+The Route Planner includes an initial Rest Stop Discovery workflow backed by the NestJS API and OpenStreetMap's Overpass API. Search the imported route corridor for convenience stores/supermarkets, fuel stations, cafés/restaurants, public restrooms, and drinking-water points using a 500 m, 1 km, 2 km, or 5 km radius. Results are displayed on the map and in the discovery panel. Adding a result creates a Rest Stop checkpoint at its approximate position along the route; it does not change the route geometry.
+
+The API defaults to `https://overpass-api.de/api/interpreter`; set `OVERPASS_API_URL` and `OVERPASS_USER_AGENT` in `apps/api/.env` to override it. The API caches identical searches for five minutes and limits upstream queries to six per minute per running API instance. Route geometry is transmitted to the configured Overpass service. OpenStreetMap data may be incomplete or stale, and distances shown are straight-line estimates rather than road detours. This first milestone does not verify current business hours or guarantee that an amenity is available.

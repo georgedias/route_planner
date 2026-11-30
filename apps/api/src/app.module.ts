@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config'
 import { TypeOrmModule } from '@nestjs/typeorm'
 import { HealthModule } from './health/health.module'
 import { RideWithGpsModule } from './ride-with-gps/ride-with-gps.module'
+import { RestStopDiscoveryModule } from './rest-stop-discovery/rest-stop-discovery.module'
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { RideWithGpsModule } from './ride-with-gps/ride-with-gps.module'
     }),
     HealthModule,
     RideWithGpsModule,
+    RestStopDiscoveryModule,
   ],
 })
 export class AppModule {}

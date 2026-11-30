@@ -27,6 +27,37 @@
   const rwgpsPage = ref(1)
   const rwgpsPageCount = ref(1)
   const rwgpsRoutes = ref<Array<{ id: number; name: string; distance?: number; elevation_gain?: number; updated_at?: string }>>([])
+  type RestStopCategory = 'convenience' | 'fuel' | 'food' | 'restrooms' | 'water'
+  interface RestStopCandidate {
+    id: string
+    name: string | null
+    category: RestStopCategory
+    longitude: number
+    latitude: number
+    tags: Record<string, string>
+    distanceFromRouteKm: number
+    distanceAlongRouteKm: number
+  }
+  const poiRadiusMeters = ref(1000)
+  const poiCategories = ref<RestStopCategory[]>(['convenience', 'fuel', 'water'])
+  const poiLoading = ref(false)
+  const poiError = ref('')
+  const poiNotice = ref('')
+  const poiResults = ref<RestStopCandidate[]>([])
+  const poiCategoryOptions: { value: RestStopCategory; label: string }[] = [
+    { value: 'convenience', label: 'Convenience stores & supermarkets' },
+    { value: 'fuel', label: 'Gas stations' },
+    { value: 'food', label: 'Cafés & restaurants' },
+    { value: 'restrooms', label: 'Public restrooms' },
+    { value: 'water', label: 'Drinking water' },
+  ]
+  const poiCategoryLabels: Record<RestStopCategory, string> = {
+    convenience: 'Convenience store',
+    fuel: 'Gas station',
+    food: 'Café / restaurant',
+    restrooms: 'Public restroom',
+    water: 'Drinking water',
+  }
   const savedLocalRoutes = ref<SavedLocalRoute[]>([])
   const savedRouteName = ref('')
   const savedRoutesLoading = ref(false)
@@ -222,6 +253,85 @@
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to load your Ride with GPS routes.'
       if (rwgpsError.value.toLowerCase().includes('connect your ride')) rwgpsConnected.value = false
     } finally { rwgpsLoading.value = false }
+  }
+  async function searchRestStops() {
+    poiError.value = ''
+    poiNotice.value = ''
+    if (store.route.coordinates.length < 2) {
+      poiError.value = 'Import a route before searching for places.'
+      return
+    }
+    if (poiCategories.value.length === 0) {
+      poiError.value = 'Select at least one place category.'
+      return
+    }
+    poiLoading.value = true
+    try {
+      // Send a compact route line rather than every imported track point. This
+      // keeps API requests small while retaining enough shape for corridor search.
+      const sampleCount = Math.min(250, Math.max(2, Math.ceil(store.distanceKm / 0.5) + 1))
+      const searchCoordinates = Array.from({ length: sampleCount }, (_, index) =>
+        store.pointAt((store.distanceKm * index) / (sampleCount - 1)),
+      )
+      const response = await fetch(`${API_BASE_URL}/rest-stops/search`, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          coordinates: searchCoordinates,
+          radiusMeters: poiRadiusMeters.value,
+          categories: poiCategories.value,
+        }),
+      })
+      const payload = await response.json().catch(() => ({})) as {
+        results?: Array<Omit<RestStopCandidate, 'distanceFromRouteKm' | 'distanceAlongRouteKm'>>
+        message?: string | string[]
+        cached?: boolean
+      }
+      if (!response.ok) {
+        const message = Array.isArray(payload.message) ? payload.message.join(', ') : payload.message
+        throw new Error(message || `Place search failed (${response.status}).`)
+      }
+      const routeLine = lineString(store.route.coordinates)
+      poiResults.value = (payload.results || []).map((place) => {
+        const nearest = nearestPointOnLine(routeLine, [place.longitude, place.latitude], { units: 'kilometers' })
+        return {
+          ...place,
+          distanceFromRouteKm: Number(nearest.properties.dist ?? 0),
+          distanceAlongRouteKm: Number(nearest.properties.location ?? 0),
+        }
+      }).sort((a, b) => a.distanceFromRouteKm - b.distanceFromRouteKm)
+      poiNotice.value = poiResults.value.length
+        ? `Found ${poiResults.value.length} places near the route${payload.cached ? ' (cached results)' : ''}.`
+        : 'No mapped places were found for these categories and this search radius.'
+      await nextTick()
+      refreshMap()
+    } catch (error) {
+      poiError.value = error instanceof Error ? error.message : 'Unable to search for places along this route.'
+    } finally {
+      poiLoading.value = false
+    }
+  }
+  function clearRestStopResults() {
+    poiResults.value = []
+    poiError.value = ''
+    poiNotice.value = ''
+    refreshMap()
+  }
+  function addDiscoveredRestStop(place: RestStopCandidate) {
+    const existingIds = new Set(store.route.checkpoints.map((checkpoint) => checkpoint.id))
+    const distanceKm = Math.max(0, Math.min(place.distanceAlongRouteKm, store.distanceKm))
+    store.addCheckpoint('rest', distanceKm)
+    const added = store.route.checkpoints.find((checkpoint) => !existingIds.has(checkpoint.id))
+    if (added) {
+      store.updateCheckpoint({
+        ...added,
+        name: place.name || poiCategoryLabels[place.category],
+        coordinates: [place.longitude, place.latitude],
+      })
+    }
+    poiResults.value = poiResults.value.filter((result) => result.id !== place.id)
+    refreshMap()
+    store.setNotice(`Added ${place.name || poiCategoryLabels[place.category]} as a Rest Stop checkpoint. Route geometry was not changed.`)
   }
   function xmlEscape(value: string) {
     return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character] || character)
@@ -483,13 +593,25 @@
       })),
     }
   }
+  function discoveryGeoJson() {
+    return {
+      type: 'FeatureCollection' as const,
+      features: poiResults.value.map((place) => ({
+        type: 'Feature' as const,
+        properties: { id: place.id, name: place.name || poiCategoryLabels[place.category], category: place.category },
+        geometry: { type: 'Point' as const, coordinates: [place.longitude, place.latitude] },
+      })),
+    }
+  }
   // Push current reactive route/checkpoint data into the existing MapLibre sources.
   function refreshMap() {
     if (!map || !mapReady.value) return
     const routeSource = map.getSource('route-line') as GeoJSONSource | undefined
     const cpSource = map.getSource('route-checkpoints') as GeoJSONSource | undefined
+    const poiSource = map.getSource('rest-stop-discovery') as GeoJSONSource | undefined
     routeSource?.setData(routeGeoJson() as never)
     cpSource?.setData(checkpointGeoJson() as never)
+    poiSource?.setData(discoveryGeoJson() as never)
     if (map.getLayer('checkpoint-labels'))
       map.setLayoutProperty('checkpoint-labels', 'text-field', [
         'concat',
@@ -581,8 +703,30 @@
         },
         paint: { 'text-color': '#fff', 'text-halo-color': '#142334', 'text-halo-width': 2 },
       })
+      map.addSource('rest-stop-discovery', { type: 'geojson', data: discoveryGeoJson() as never })
+      map.addLayer({
+        id: 'rest-stop-discovery-circles',
+        type: 'circle',
+        source: 'rest-stop-discovery',
+        paint: {
+          'circle-radius': 7,
+          'circle-color': [
+            'match', ['get', 'category'],
+            'convenience', '#16a34a',
+            'fuel', '#f97316',
+            'food', '#a855f7',
+            'restrooms', '#2563eb',
+            'water', '#0891b2',
+            '#64748b',
+          ],
+          'circle-stroke-width': 2,
+          'circle-stroke-color': '#ffffff',
+        },
+      })
       map.on('click', (e) => {
         if (!map || store.route.coordinates.length < 2) return
+        // Clicking a discovered place selects that marker; it must not also add a split.
+        if (map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] }).length) return
         const nearest = nearestPointOnLine(
           lineString(store.route.coordinates),
           [e.lngLat.lng, e.lngLat.lat],
@@ -652,6 +796,9 @@
   watch(
     () => store.route.coordinates,
     async () => {
+      poiResults.value = []
+      poiNotice.value = ''
+      poiError.value = ''
       await nextTick()
       if (map && mapReady.value) fitRoute()
     },
@@ -1105,7 +1252,7 @@
         <button class="primary-btn" @click="openSettings">Open Settings</button>
       </div>
     </main>
-    <main v-show="!settingsOpen && !helpOpen && !myRoutesOpen && !rideWithGpsOpen" class="workspace">
+    <main v-show="!settingsOpen && !helpOpen && !myRoutesOpen" class="workspace">
       <aside class="sidebar panel">
         <div class="panel-heading">
           <span>⚙</span> Route configuration <small>{{ sourceLabel }}</small>
@@ -1425,32 +1572,46 @@
         </div>
         <div class="poi-panel panel">
           <div class="panel-heading">⌖ Rest stop discovery</div>
-          <p>Find amenities near your route.</p>
-          <label
-            >Search radius<select>
-              <option>500 m</option>
-              <option selected>1 km</option>
-              <option>2 km</option>
-              <option>5 km</option>
-            </select></label
-          >
+          <p>Find mapped places within the selected distance of your route.</p>
+          <label class="poi-radius-label">Search radius
+            <select v-model.number="poiRadiusMeters">
+              <option :value="500">500 m</option>
+              <option :value="1000">1 km</option>
+              <option :value="2000">2 km</option>
+              <option :value="5000">5 km</option>
+            </select>
+          </label>
           <div class="poi-options">
-            <label><input type="checkbox" checked /> Convenience stores</label
-            ><label><input type="checkbox" checked /> Gas stations</label
-            ><label><input type="checkbox" checked /> Cafés & restaurants</label
-            ><label><input type="checkbox" /> Public restrooms</label>
+            <label v-for="option in poiCategoryOptions" :key="option.value">
+              <input v-model="poiCategories" type="checkbox" :value="option.value" /> {{ option.label }}
+            </label>
           </div>
-          <button
-            class="primary-btn"
-            disabled
-            title="POI search integration is planned for a later milestone"
-          >
-            Find places along route</button
-          ><small class="integration-note">OpenStreetMap POI search planned for milestone 2.</small>
+          <button class="primary-btn poi-search-btn" :disabled="poiLoading || store.route.coordinates.length < 2" @click="searchRestStops">
+            {{ poiLoading ? 'Searching…' : 'Find places along route' }}
+          </button>
+          <div v-if="poiError" class="poi-feedback poi-error">{{ poiError }}</div>
+          <div v-else-if="poiNotice" class="poi-feedback">{{ poiNotice }}</div>
+          <div v-if="poiResults.length" class="poi-results-heading">
+            <strong>Places found</strong>
+            <button class="text-action" @click="clearRestStopResults">Clear</button>
+          </div>
+          <div v-if="poiResults.length" class="poi-results-list">
+            <article v-for="place in poiResults" :key="place.id" class="poi-result">
+              <div class="poi-result-title">{{ place.name || 'Unnamed place' }}</div>
+              <div class="poi-result-category">{{ poiCategoryLabels[place.category] }}</div>
+              <div class="poi-result-meta">
+                {{ displayDistance(place.distanceFromRouteKm, 2) }} {{ unitLabel }} from route ·
+                {{ displayDistance(place.distanceAlongRouteKm, 1) }} {{ unitLabel }} along route
+              </div>
+              <div v-if="place.tags.opening_hours" class="poi-result-meta">Mapped hours: {{ place.tags.opening_hours }}</div>
+              <button class="secondary-btn poi-add-btn" @click="addDiscoveredRestStop(place)">＋ Add as Rest Stop</button>
+            </article>
+          </div>
+          <small class="integration-note">Place data comes from OpenStreetMap and may be incomplete or out of date. Route geometry is sent to the OpenStreetMap search service. Distances from the route are straight-line estimates, not road detours.</small>
         </div>
       </aside>
     </main>
-    <footer v-if="!settingsOpen && !helpOpen && !myRoutesOpen && !rideWithGpsOpen" class="bottom-bar">
+    <footer v-if="!settingsOpen && !helpOpen && !myRoutesOpen" class="bottom-bar">
       <div class="status"><span class="status-dot"></span>{{ store.error || store.notice }}</div>
       <div class="footer-actions">
         <button @click="fitRoute">◎ Fit route</button
@@ -1765,6 +1926,24 @@
   gap: 12px;
   padding-top: 8px;
 }
+
+.poi-radius-label {
+  display: grid;
+  grid-template-columns: 1fr minmax(110px, 42%);
+  align-items: center;
+  gap: 10px;
+}
+.poi-radius-label select { min-width: 0; }
+.poi-search-btn { width: 100%; }
+.poi-feedback { margin-top: 8px; color: var(--muted, #9aa8b7); font-size: 0.82rem; line-height: 1.4; }
+.poi-error { color: #f87171; }
+.poi-results-heading { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+.poi-results-list { display: grid; gap: 8px; max-height: 330px; overflow-y: auto; padding-right: 3px; }
+.poi-result { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--border, #263748); border-radius: 8px; }
+.poi-result-title { font-size: 0.9rem; font-weight: 650; overflow-wrap: anywhere; }
+.poi-result-category, .poi-result-meta { color: var(--muted, #9aa8b7); font-size: 0.76rem; line-height: 1.4; }
+.poi-add-btn { justify-self: start; margin-top: 4px; }
+.text-action { padding: 2px 4px; border: 0; background: transparent; color: var(--accent, #36c98b); cursor: pointer; }
 
 /* Optional title for the printed checkpoint sheet */
 .print-sheet-name-section { display: grid; gap: 8px; margin: 14px 0; }

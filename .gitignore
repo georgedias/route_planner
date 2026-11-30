@@ -9,3 +9,5 @@ apps/api/.env
 *.tsbuildinfo
 .DS_Store
 *.old
+*.log
+*.txt

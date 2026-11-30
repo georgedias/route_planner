@@ -1252,7 +1252,7 @@
         <button class="primary-btn" @click="openSettings">Open Settings</button>
       </div>
     </main>
-    <main v-show="!settingsOpen && !helpOpen && !myRoutesOpen" class="workspace">
+    <main v-show="!settingsOpen && !helpOpen && !myRoutesOpen && !rideWithGpsOpen" class="workspace">
       <aside class="sidebar panel">
         <div class="panel-heading">
           <span>⚙</span> Route configuration <small>{{ sourceLabel }}</small>
@@ -1611,7 +1611,7 @@
         </div>
       </aside>
     </main>
-    <footer v-if="!settingsOpen && !helpOpen && !myRoutesOpen" class="bottom-bar">
+    <footer v-if="!settingsOpen && !helpOpen && !myRoutesOpen && !rideWithGpsOpen" class="bottom-bar">
       <div class="status"><span class="status-dot"></span>{{ store.error || store.notice }}</div>
       <div class="footer-actions">
         <button @click="fitRoute">◎ Fit route</button

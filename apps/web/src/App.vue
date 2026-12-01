@@ -44,6 +44,7 @@
   const poiError = ref('')
   const poiNotice = ref('')
   const poiResults = ref<RestStopCandidate[]>([])
+  const pendingRestStop = ref<{ place: RestStopCandidate; checkpointName: string; differenceKm: number; thresholdKm: number } | null>(null)
   const poiCategoryOptions: { value: RestStopCategory; label: string }[] = [
     { value: 'convenience', label: 'Convenience stores & supermarkets' },
     { value: 'fuel', label: 'Gas stations' },
@@ -62,6 +63,13 @@
   const savedRouteName = ref('')
   const savedRoutesLoading = ref(false)
   const savedRoutesError = ref('')
+  const pendingSaveRoute = ref<{ name: string; existing: SavedLocalRoute; uniqueName: string } | null>(null)
+  const savingRoute = ref(false)
+  const pendingDeleteRoute = ref<SavedLocalRoute | null>(null)
+  const deletingSavedRoute = ref(false)
+  const pendingRenameRoute = ref<{ entry: SavedLocalRoute; name: string } | null>(null)
+  const renamingSavedRoute = ref(false)
+  const renameSavedRouteError = ref('')
   const localRouteRepository = new LocalRouteRepository()
   const printSetupOpen = ref(false)
   const includePrintSheetName = ref(false)
@@ -95,6 +103,24 @@
       }
     },
   })
+
+  // The setting is stored in km, but displayed in the configured default unit.
+  const duplicateCheckpointThresholdDisplay = computed({
+    get: () =>
+      Number(
+        (
+          settings.duplicateCheckpointThresholdKm /
+          (settings.defaultDistanceUnit === 'mi' ? KM_PER_MILE : 1)
+        ).toFixed(2),
+      ),
+    set: (value: number) => {
+      if (Number.isFinite(value) && value >= 0 && value <= 10) {
+        settings.duplicateCheckpointThresholdKm =
+          value * (settings.defaultDistanceUnit === 'mi' ? KM_PER_MILE : 1)
+      }
+    },
+  })  
+
   const mapEl = ref<HTMLDivElement | null>(null)
   const fileInput = ref<HTMLInputElement | null>(null)
   const uploadingRoute = ref(false)
@@ -317,9 +343,10 @@
     poiNotice.value = ''
     refreshMap()
   }
-  function addDiscoveredRestStop(place: RestStopCandidate) {
-    const existingIds = new Set(store.route.checkpoints.map((checkpoint) => checkpoint.id))
+  
+  function commitDiscoveredRestStop(place: RestStopCandidate) {
     const distanceKm = Math.max(0, Math.min(place.distanceAlongRouteKm, store.distanceKm))
+    const existingIds = new Set(store.route.checkpoints.map((checkpoint) => checkpoint.id))
     store.addCheckpoint('rest', distanceKm)
     const added = store.route.checkpoints.find((checkpoint) => !existingIds.has(checkpoint.id))
     if (added) {
@@ -333,6 +360,38 @@
     refreshMap()
     store.setNotice(`Added ${place.name || poiCategoryLabels[place.category]} as a Rest Stop checkpoint. Route geometry was not changed.`)
   }
+
+  function addDiscoveredRestStop(place: RestStopCandidate) {
+    const distanceKm = Math.max(0, Math.min(place.distanceAlongRouteKm, store.distanceKm))
+    const thresholdKm = settings.duplicateCheckpointThresholdKm
+    const nearbyCheckpoint = store.route.checkpoints
+      .map((checkpoint) => ({ checkpoint, differenceKm: Math.abs(checkpoint.distanceKm - distanceKm) }))
+      .filter((item) => item.differenceKm <= thresholdKm)
+      .sort((left, right) => left.differenceKm - right.differenceKm)[0]
+
+    if (nearbyCheckpoint) {
+      pendingRestStop.value = {
+        place,
+        checkpointName: nearbyCheckpoint.checkpoint.name || 'Existing checkpoint',
+        differenceKm: nearbyCheckpoint.differenceKm,
+        thresholdKm,
+      }
+      return
+    }
+    commitDiscoveredRestStop(place)
+  }
+
+  function cancelPendingRestStop() {
+    pendingRestStop.value = null
+  }
+
+  function confirmAddDiscoveredRestStop() {
+    const pending = pendingRestStop.value
+    if (!pending) return
+    pendingRestStop.value = null
+    commitDiscoveredRestStop(pending.place)
+  }
+
   function xmlEscape(value: string) {
     return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character] || character)
   }
@@ -378,6 +437,17 @@
       savedRoutesLoading.value = false
     }
   }
+  function nextAvailableRouteName(baseName: string) {
+    const existingNames = new Set(savedLocalRoutes.value.map((entry) => entry.route.name.trim().toLocaleLowerCase()))
+    let suffix = 1
+    let candidate = `${baseName}-${suffix}`
+    while (existingNames.has(candidate.toLocaleLowerCase())) {
+      suffix += 1
+      candidate = `${baseName}-${suffix}`
+    }
+    return candidate
+  }
+
   async function saveCurrentRouteToLibrary() {
     const name = savedRouteName.value.trim() || store.route.name.trim()
     if (!name) {
@@ -386,32 +456,91 @@
     }
     try {
       savedRoutesError.value = ''
-      const snapshot = JSON.parse(JSON.stringify({ ...store.route, name })) as typeof store.route
-      await localRouteRepository.saveToLibrary(snapshot)
-      savedRouteName.value = ''
       await refreshSavedRoutes()
+      if (savedRoutesError.value) return
+      const existing = savedLocalRoutes.value
+        .filter((entry) => entry.route.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase())
+        .sort((a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime())[0]
+      if (existing) {
+        pendingSaveRoute.value = { name, existing, uniqueName: nextAvailableRouteName(name) }
+        return
+      }
+      await persistCurrentRoute(name)
     } catch (error) {
       savedRoutesError.value = error instanceof Error ? error.message : 'Unable to save this route.'
     }
   }
+
+  async function persistCurrentRoute(name: string, existing?: SavedLocalRoute) {
+    savingRoute.value = true
+    try {
+      const snapshot = JSON.parse(JSON.stringify({
+        ...store.route,
+        id: existing?.route.id ?? `saved-${Date.now()}`,
+        name,
+      })) as typeof store.route
+      await localRouteRepository.saveToLibrary(snapshot, existing?.id)
+      savedRouteName.value = ''
+      pendingSaveRoute.value = null
+      await refreshSavedRoutes()
+    } catch (error) {
+      savedRoutesError.value = error instanceof Error ? error.message : 'Unable to save this route.'
+    } finally {
+      savingRoute.value = false
+    }
+  }
+
+  async function confirmOverwriteSavedRoute() {
+    const pending = pendingSaveRoute.value
+    if (!pending || savingRoute.value) return
+    await persistCurrentRoute(pending.name, pending.existing)
+  }
+
+  async function confirmSaveWithUniqueName() {
+    const pending = pendingSaveRoute.value
+    if (!pending || savingRoute.value) return
+    await persistCurrentRoute(pending.uniqueName)
+  }
+
+  function cancelPendingSaveRoute() {
+    if (savingRoute.value) return
+    pendingSaveRoute.value = null
+  }
+
   function openSavedRoute(entry: SavedLocalRoute) {
     store.route = JSON.parse(JSON.stringify(entry.route))
     store.setNotice(`Opened “${entry.route.name}” from My Routes.`)
     openRoutePlanner()
   }
-  async function renameSavedRoute(entry: SavedLocalRoute) {
-    const requested = window.prompt('Enter a new name for this route:', entry.route.name)
-    if (requested === null) return
-    const name = requested.trim()
+  function renameSavedRoute(entry: SavedLocalRoute) {
+    renameSavedRouteError.value = ''
+    pendingRenameRoute.value = { entry, name: entry.route.name }
+  }
+
+  function cancelRenameSavedRoute() {
+    if (renamingSavedRoute.value) return
+    pendingRenameRoute.value = null
+    renameSavedRouteError.value = ''
+  }
+
+  async function confirmRenameSavedRoute() {
+    const pending = pendingRenameRoute.value
+    if (!pending || renamingSavedRoute.value) return
+    const name = pending.name.trim()
     if (!name) {
-      savedRoutesError.value = 'Route name cannot be empty.'
+      renameSavedRouteError.value = 'Route name cannot be empty.'
       return
     }
+    renamingSavedRoute.value = true
+    renameSavedRouteError.value = ''
     try {
-      await localRouteRepository.saveToLibrary({ ...entry.route, name }, entry.id)
+      await localRouteRepository.saveToLibrary({ ...pending.entry.route, name }, pending.entry.id)
+      pendingRenameRoute.value = null
       await refreshSavedRoutes()
     } catch (error) {
-      savedRoutesError.value = error instanceof Error ? error.message : 'Unable to rename this route.'
+      renameSavedRouteError.value = error instanceof Error ? error.message : 'Unable to rename this route.'
+    } finally {
+      renamingSavedRoute.value = false
     }
   }
   async function duplicateSavedRoute(entry: SavedLocalRoute) {
@@ -422,15 +551,31 @@
       savedRoutesError.value = error instanceof Error ? error.message : 'Unable to duplicate this route.'
     }
   }
-  async function deleteSavedRoute(entry: SavedLocalRoute) {
-    if (!window.confirm(`Delete “${entry.route.name}” from this browser's saved routes?`)) return
+  function deleteSavedRoute(entry: SavedLocalRoute) {
+    pendingDeleteRoute.value = entry
+  }
+
+  function cancelDeleteSavedRoute() {
+    if (deletingSavedRoute.value) return
+    pendingDeleteRoute.value = null
+  }
+
+  async function confirmDeleteSavedRoute() {
+    const entry = pendingDeleteRoute.value
+    if (!entry || deletingSavedRoute.value) return
+    deletingSavedRoute.value = true
+    savedRoutesError.value = ''
     try {
       await localRouteRepository.deleteSavedRoute(entry.id)
+      pendingDeleteRoute.value = null
       await refreshSavedRoutes()
     } catch (error) {
       savedRoutesError.value = error instanceof Error ? error.message : 'Unable to delete this route.'
+    } finally {
+      deletingSavedRoute.value = false
     }
   }
+
   function exportSavedRoute(entry: SavedLocalRoute) {
     const route = entry.route
     const xml = makeGpx(route.name, route.coordinates, route.elevations, route.checkpoints, {
@@ -913,6 +1058,75 @@
 
 <template>
   <div class="app-shell">
+    <div v-if="pendingRestStop" class="modal-backdrop" @click.self="cancelPendingRestStop" @keydown.esc="cancelPendingRestStop" tabindex="-1">
+      <section class="confirmation-modal panel" role="dialog" aria-modal="true" aria-labelledby="rest-stop-warning-title">
+        <div class="modal-heading">
+          <div><span class="section-label">CHECKPOINT PROXIMITY</span><h2 id="rest-stop-warning-title">Rest Stop Near Existing Checkpoint</h2><p>This discovered place is very close to a checkpoint already on your route.</p></div>
+          <button class="modal-close" aria-label="Close warning" @click="cancelPendingRestStop">×</button>
+        </div>
+        <div class="confirmation-details">
+          <p><strong>Discovered Rest Stop:</strong> {{ pendingRestStop.place.name || poiCategoryLabels[pendingRestStop.place.category] }}</p>
+          <p><strong>Nearby checkpoint:</strong> {{ pendingRestStop.checkpointName }}</p>
+          <p><strong>Distance between checkpoints:</strong> {{ displayDistance(pendingRestStop.differenceKm, 2) }} {{ unitLabel }}</p>
+          <p><strong>Warning threshold:</strong> {{ displayDistance(pendingRestStop.thresholdKm, 2) }} {{ unitLabel }}</p>
+        </div>
+        <p class="confirmation-note">Adding it may create two checkpoints at nearly the same accumulated route distance. You can still add it if these are intentionally separate stops.</p>
+        <div class="modal-actions"><button class="secondary-btn" @click="cancelPendingRestStop">Cancel</button><button class="primary-btn" @click="confirmAddDiscoveredRestStop">Add Rest Stop Anyway</button></div>
+      </section>
+    </div>
+
+    <div v-if="pendingSaveRoute" class="modal-backdrop" @click.self="cancelPendingSaveRoute" @keydown.esc="cancelPendingSaveRoute" tabindex="-1">
+      <section class="confirmation-modal panel" role="dialog" aria-modal="true" aria-labelledby="save-route-conflict-title">
+        <div class="modal-heading">
+          <div><span class="section-label">ROUTE LIBRARY</span><h2 id="save-route-conflict-title">A Route With This Name Already Exists</h2><p>“{{ pendingSaveRoute.name }}” is already saved in My Routes. How would you like to continue?</p></div>
+          <button class="modal-close" aria-label="Close save options" :disabled="savingRoute" @click="cancelPendingSaveRoute">×</button>
+        </div>
+        <div class="confirmation-details">
+          <p><strong>Existing route:</strong> {{ pendingSaveRoute.existing.route.name }}</p>
+          <p><strong>Last saved:</strong> {{ new Date(pendingSaveRoute.existing.savedAt).toLocaleString() }}</p>
+          <p><strong>Alternative name:</strong> {{ pendingSaveRoute.uniqueName }}</p>
+        </div>
+        <p class="confirmation-note">Overwrite replaces the saved route with your current route. Saving with a unique name keeps the existing route and creates a separate saved copy.</p>
+        <div class="modal-actions modal-actions-wrap">
+          <button class="secondary-btn" :disabled="savingRoute" @click="cancelPendingSaveRoute">Cancel</button>
+          <button class="secondary-btn" :disabled="savingRoute" @click="confirmSaveWithUniqueName">Save as {{ pendingSaveRoute.uniqueName }}</button>
+          <button class="primary-btn" :disabled="savingRoute" @click="confirmOverwriteSavedRoute">{{ savingRoute ? 'Saving…' : 'Overwrite Existing Route' }}</button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="pendingRenameRoute" class="modal-backdrop" @click.self="cancelRenameSavedRoute" @keydown.esc="cancelRenameSavedRoute" tabindex="-1">
+      <section class="confirmation-modal panel" role="dialog" aria-modal="true" aria-labelledby="rename-route-title">
+        <div class="modal-heading">
+          <div><span class="section-label">ROUTE LIBRARY</span><h2 id="rename-route-title">Rename Saved Route</h2><p>Enter a new name for this route in My Routes.</p></div>
+          <button class="modal-close" aria-label="Close rename dialog" :disabled="renamingSavedRoute" @click="cancelRenameSavedRoute">×</button>
+        </div>
+        <div class="confirmation-details rename-route-fields">
+          <label for="rename-route-name">Route name</label>
+          <input id="rename-route-name" v-model="pendingRenameRoute.name" type="text" maxlength="120" autocomplete="off" :disabled="renamingSavedRoute" @keyup.enter="confirmRenameSavedRoute" />
+          <p class="rename-route-current"><strong>Current name:</strong> {{ pendingRenameRoute.entry.route.name }}</p>
+        </div>
+        <p v-if="renameSavedRouteError" class="saved-routes-error" role="alert">{{ renameSavedRouteError }}</p>
+        <div class="modal-actions">
+          <button class="secondary-btn" :disabled="renamingSavedRoute" @click="cancelRenameSavedRoute">Cancel</button>
+          <button class="primary-btn" :disabled="renamingSavedRoute || !pendingRenameRoute.name.trim()" @click="confirmRenameSavedRoute">{{ renamingSavedRoute ? 'Saving…' : 'Save New Name' }}</button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="pendingDeleteRoute" class="modal-backdrop" @click.self="cancelDeleteSavedRoute" @keydown.esc="cancelDeleteSavedRoute" tabindex="-1">
+      <section class="confirmation-modal panel" role="dialog" aria-modal="true" aria-labelledby="delete-route-title">
+        <div class="modal-heading">
+          <div><span class="section-label">ROUTE LIBRARY</span><h2 id="delete-route-title">Delete Saved Route?</h2><p>This will remove the saved browser copy of this route.</p></div>
+          <button class="modal-close" aria-label="Close delete confirmation" :disabled="deletingSavedRoute" @click="cancelDeleteSavedRoute">×</button>
+        </div>
+        <div class="confirmation-details"><p><strong>Route:</strong> {{ pendingDeleteRoute.route.name }}</p><p><strong>Distance:</strong> {{ (pendingDeleteRoute.route.distanceUnit === 'mi' ? pendingDeleteRoute.route.distanceKm / KM_PER_MILE : pendingDeleteRoute.route.distanceKm).toFixed(1) }} {{ pendingDeleteRoute.route.distanceUnit }}</p><p><strong>Checkpoints:</strong> {{ pendingDeleteRoute.route.checkpoints.length }}</p></div>
+        <p class="confirmation-note">This does not delete any GPX files you previously exported.</p>
+        <p v-if="savedRoutesError" class="saved-routes-error" role="alert">{{ savedRoutesError }}</p>
+        <div class="modal-actions"><button class="secondary-btn" :disabled="deletingSavedRoute" @click="cancelDeleteSavedRoute">Cancel</button><button class="danger-btn" :disabled="deletingSavedRoute" @click="confirmDeleteSavedRoute">{{ deletingSavedRoute ? 'Deleting…' : 'Delete Saved Route' }}</button></div>
+      </section>
+    </div>
+
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark">⌁</div>
@@ -964,6 +1178,20 @@
               <option value="km">Kilometres (km)</option>
             </select>
           </label>
+          <label class="settings-row settings-row-with-note">
+            <span>Duplicate checkpoint warning threshold ({{ settings.defaultDistanceUnit === 'mi' ? 'miles' : 'km' }}):</span>
+            <input
+              v-model.number="duplicateCheckpointThresholdDisplay"
+              type="number"
+              min="0"
+              max="10"
+              step="0.01"
+            />
+            <small>
+              Warn when a discovered Rest Stop is this close to an existing checkpoint.
+              Set to 0 to warn only at the exact same accumulated route distance.
+            </small>
+          </label>          
           <label class="settings-row settings-row-with-note">
             <span>Default average speed ({{ settings.defaultDistanceUnit === 'mi' ? 'mph' : 'km/h' }}):</span>
             <input
@@ -1189,7 +1417,7 @@
         <section id="help-speed-timing" class="help-section panel">
           <h2>4. Speed and timing</h2>
           <ul>
-            <li><strong>Overall speed</strong> applies one average riding speed across the route.</li>
+            <li><strong>Overall speed</strong> applies one average riding speed across the route. When this option is selected, speed changes to checkpoint(s) are not applicable.</li>
             <li><strong>Speed for each segment</strong> lets you enter a speed for each leg ending at a checkpoint. The calculated overall average updates from the segment riding times and planned stops.</li>
             <li><strong>Riding average</strong> reflects moving time. <strong>Elapsed average</strong> includes planned stop time.</li>
             <li>Estimated arrival and departure times use the ride start date/time, segment speeds, and planned checkpoint stops. Finish has an arrival time only.</li>
@@ -1968,6 +2196,43 @@
 .print-sheet {
   display: none;
 }
+/* In-app confirmation panels for route actions */
+.confirmation-modal {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(88vh, 760px);
+  overflow-y: auto;
+  padding: 24px;
+}
+.confirmation-details {
+  display: grid;
+  gap: 8px;
+  margin: 18px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border, #263748);
+  border-radius: 10px;
+  background: var(--surface-raised, rgba(255,255,255,.025));
+}
+.confirmation-details p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.rename-route-fields { gap: 10px; }
+.rename-route-fields label { color: var(--text, inherit); font-weight: 600; }
+.rename-route-fields input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 11px 12px;
+  border: 1px solid var(--border, #263748);
+  border-radius: 8px;
+  color: var(--text, inherit);
+  background: var(--surface, #102030);
+  font: inherit;
+}
+.rename-route-fields input:focus { outline: 2px solid var(--accent, #168cf5); outline-offset: 1px; }
+.rename-route-current { color: var(--muted, #9aa8b7); font-size: .92rem; }
+
+.confirmation-note { color: var(--muted, #9aa8b7); line-height: 1.55; }
+.modal-actions-wrap { flex-wrap: wrap; }
+.modal-actions button:disabled { opacity: .6; cursor: not-allowed; }
+
 .print-setup-modal {
   width: min(680px, calc(100vw - 32px));
   max-height: min(88vh, 900px);

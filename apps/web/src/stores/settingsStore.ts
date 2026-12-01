@@ -9,6 +9,8 @@ const DEFAULTS = {
   defaultSpeedMode: 'overall' as SpeedMode,
   defaultSpeedKmh: 20,
   defaultClockFormat: '12h' as ClockFormat,
+  // 0.1 miles, stored canonically in kilometres.
+  duplicateCheckpointThresholdKm: 0.1609344,
 }
 
 interface StoredSettings {
@@ -16,6 +18,7 @@ interface StoredSettings {
   defaultSpeedMode: SpeedMode
   defaultSpeedKmh: number
   defaultClockFormat: ClockFormat
+  duplicateCheckpointThresholdKm: number
 }
 
 function loadSettings(): StoredSettings {
@@ -45,6 +48,13 @@ function loadSettings(): StoredSettings {
         value.defaultClockFormat === '12h' || value.defaultClockFormat === '24h'
           ? value.defaultClockFormat
           : DEFAULTS.defaultClockFormat,
+      duplicateCheckpointThresholdKm:
+        typeof value.duplicateCheckpointThresholdKm === 'number' &&
+        Number.isFinite(value.duplicateCheckpointThresholdKm) &&
+        value.duplicateCheckpointThresholdKm >= 0 &&
+        value.duplicateCheckpointThresholdKm <= 10
+          ? value.duplicateCheckpointThresholdKm
+          : DEFAULTS.duplicateCheckpointThresholdKm,
     }
   } catch {
     return { ...DEFAULTS }
@@ -58,6 +68,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
   const defaultSpeedMode = ref<SpeedMode>(initial.defaultSpeedMode)
   const defaultSpeedKmh = ref(initial.defaultSpeedKmh)
   const defaultClockFormat = ref<ClockFormat>(initial.defaultClockFormat)
+  const duplicateCheckpointThresholdKm = ref(initial.duplicateCheckpointThresholdKm)
 
   function saveSettings() {
     if (typeof localStorage === 'undefined') return
@@ -68,6 +79,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
         defaultSpeedMode: defaultSpeedMode.value,
         defaultSpeedKmh: defaultSpeedKmh.value,
         defaultClockFormat: defaultClockFormat.value,
+        duplicateCheckpointThresholdKm: duplicateCheckpointThresholdKm.value,
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings))
     } catch {
@@ -76,7 +88,13 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
   }
 
   watch(
-    [defaultDistanceUnit, defaultSpeedMode, defaultSpeedKmh, defaultClockFormat],
+    [
+      defaultDistanceUnit,
+      defaultSpeedMode,
+      defaultSpeedKmh,
+      defaultClockFormat,
+      duplicateCheckpointThresholdKm,
+    ],
     saveSettings,
     { flush: 'sync' },
   )
@@ -86,6 +104,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
     defaultSpeedMode.value = DEFAULTS.defaultSpeedMode
     defaultSpeedKmh.value = DEFAULTS.defaultSpeedKmh
     defaultClockFormat.value = DEFAULTS.defaultClockFormat
+    duplicateCheckpointThresholdKm.value = DEFAULTS.duplicateCheckpointThresholdKm
   }
 
   return {
@@ -93,6 +112,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
     defaultSpeedMode,
     defaultSpeedKmh,
     defaultClockFormat,
+    duplicateCheckpointThresholdKm,
     resetSettings,
   }
 })

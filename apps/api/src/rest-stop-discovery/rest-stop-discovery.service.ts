@@ -52,13 +52,9 @@ interface EndpointHealth {
   probeInProgress: boolean
 }
 
-// const DEFAULT_OVERPASS_ENDPOINTS = [
-//   'https://overpass-api.de/api/interpreter',
-//   'https://overpass.kumi.systems/api/interpreter',
-// ]
 const DEFAULT_OVERPASS_ENDPOINTS = [
+  'https://ovp.dresel.systems/api-na/interpreter',
   'https://overpass.private.coffee/api/interpreter',
-  'https://overpass-api.de/api/interpreter',
 ]
 const TRANSIENT_OVERPASS_STATUSES = new Set([408, 429, 500, 502, 503, 504])
 const OVERPASS_TIMEOUT_MS = 30_000

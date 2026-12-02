@@ -1,13 +1,25 @@
-import { Controller, Get, ServiceUnavailableException } from '@nestjs/common'
+import { Controller, Get, Optional, ServiceUnavailableException } from '@nestjs/common'
+import { InjectDataSource } from '@nestjs/typeorm'
 import { DataSource } from 'typeorm'
 
 @Controller('health')
 export class HealthController {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    @Optional() @InjectDataSource() private readonly dataSource?: DataSource,
+  ) {}
 
-  /** Reports API and PostGIS availability without exposing connection details. */
+  /** Reports API status and, when configured, PostgreSQL/PostGIS availability. */
   @Get()
   async getHealth() {
+    if (!this.dataSource) {
+      return {
+        status: 'ok',
+        service: 'endurance-route-planner-api',
+        database: 'not_configured',
+        postgis: null,
+      }
+    }
+
     try {
       const [database] = await this.dataSource.query(
         'SELECT PostGIS_Full_Version() AS postgis_version',

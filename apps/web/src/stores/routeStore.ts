@@ -238,13 +238,36 @@ export const useRouteStore = defineStore('route', () => {
         : type === 'aid_station'
           ? `Aid Station ${count}`
           : `Split ${count}`
+
+    const insertionKm = Math.max(0, Math.min(km, distanceKm.value))
+
+    // Each checkpoint's averageSpeedKmh describes the segment ending at
+    // that checkpoint. Inherit the speed from the segment containing the
+    // insertion point instead of resetting a newly inserted checkpoint to
+    // the route-wide average. Use a strictly later checkpoint so an insert
+    // exactly at an existing boundary inherits the following segment's
+    // speed (the new checkpoint is appended after existing equal-distance
+    // checkpoints by the stable distance sort).
+    const orderedExisting = [...route.value.checkpoints].sort(
+      (a, b) => a.distanceKm - b.distanceKm,
+    )
+    const segmentEnd =
+      orderedExisting.find((checkpoint) => checkpoint.distanceKm > insertionKm) ??
+      orderedExisting[orderedExisting.length - 1]
+    const inheritedSpeedKmh =
+      route.value.speedMode === 'split' &&
+      segmentEnd?.averageSpeedKmh !== undefined &&
+      segmentEnd.averageSpeedKmh > 0
+        ? segmentEnd.averageSpeedKmh
+        : route.value.averageSpeedKmh
+
     route.value.checkpoints.push({
       id: createCheckpointId(),
       type,
       name,
-      distanceKm: Math.max(0, Math.min(km, distanceKm.value)),
+      distanceKm: insertionKm,
       restDurationMinutes: type === 'rest' || type === 'aid_station' ? 15 : 0,
-      averageSpeedKmh: route.value.averageSpeedKmh,
+      averageSpeedKmh: inheritedSpeedKmh,
     })
     normalizeCheckpoints()
   }

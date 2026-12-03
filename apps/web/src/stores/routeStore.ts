@@ -233,7 +233,23 @@ export const useRouteStore = defineStore('route', () => {
           ? `Aid Station ${count}`
           : `Split ${count}`
 
-    const insertionKm = Math.max(0, Math.min(km, distanceKm.value))
+    const finishKm = route.value.checkpoints.find((cp) => cp.type === 'finish')?.distanceKm ?? route.value.targetDistanceKm
+    if (!Number.isFinite(km) || km < 0 || km > distanceKm.value || km >= finishKm) {
+      error.value = 'Checkpoint not added: select a location on the route before Finish.'
+      return false
+    }
+    const insertionKm = km
+    const thresholdKm = Math.max(0, settings.duplicateCheckpointThresholdKm)
+    const nearby = route.value.checkpoints
+      .map((cp) => ({ cp, differenceKm: Math.abs(cp.distanceKm - insertionKm) }))
+      .filter((item) => item.differenceKm <= thresholdKm)
+      .sort((a, b) => a.differenceKm - b.differenceKm)[0]
+    if (nearby) {
+      const unit = route.value.distanceUnit
+      error.value = `Checkpoint not added: “${nearby.cp.name}” is ${fromKm(nearby.differenceKm).toFixed(2)} ${unit} away (warning threshold: ${fromKm(thresholdKm).toFixed(2)} ${unit}).`
+      return false
+    }
+    error.value = ''
 
     // Each checkpoint's averageSpeedKmh describes the segment ending at
     // that checkpoint. Inherit the speed from the segment containing the
@@ -264,6 +280,7 @@ export const useRouteStore = defineStore('route', () => {
       averageSpeedKmh: inheritedSpeedKmh,
     })
     normalizeCheckpoints()
+    return true
   }
   function removeCheckpoint(id: string) {
     route.value.checkpoints = route.value.checkpoints.filter((c) => c.id !== id)

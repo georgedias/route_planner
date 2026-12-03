@@ -347,10 +347,22 @@
     refreshMap()
   }
   
+  const checkpointWarning = ref('')
+  function requestCheckpoint(type: 'split' | 'rest' | 'aid_station', km?: number) {
+    if (!store.addCheckpoint(type, km)) {
+      checkpointWarning.value = store.error
+      return false
+    }
+    return true
+  }
+  function dismissCheckpointWarning() {
+    checkpointWarning.value = ''
+    store.error = ''
+  }
   function commitDiscoveredRestStop(place: RestStopCandidate) {
     const distanceKm = Math.max(0, Math.min(place.distanceAlongRouteKm, store.distanceKm))
     const existingIds = new Set(store.route.checkpoints.map((checkpoint) => checkpoint.id))
-    store.addCheckpoint('rest', distanceKm)
+    if (!requestCheckpoint('rest', distanceKm)) return
     const added = store.route.checkpoints.find((checkpoint) => !existingIds.has(checkpoint.id))
     if (added) {
       store.updateCheckpoint({
@@ -388,12 +400,6 @@
     pendingRestStop.value = null
   }
 
-  function confirmAddDiscoveredRestStop() {
-    const pending = pendingRestStop.value
-    if (!pending) return
-    pendingRestStop.value = null
-    commitDiscoveredRestStop(pending.place)
-  }
 
   function xmlEscape(value: string) {
     return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character] || character)
@@ -514,6 +520,7 @@
     store.route = JSON.parse(JSON.stringify(entry.route))
     store.setNotice(`Opened “${entry.route.name}” from My Routes.`)
     openRoutePlanner()
+    void nextTick().then(() => fitRoute())
   }
   function renameSavedRoute(entry: SavedLocalRoute) {
     renameSavedRouteError.value = ''
@@ -868,13 +875,20 @@
           if (!map || store.route.coordinates.length < 2) return
           // Clicking a discovered place selects that marker; it must not also add a split.
           if (map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] }).length) return
+          const hit = map.queryRenderedFeatures(e.point, { layers: ['checkpoint-circles'] })[0]
+          if (hit) {
+            const checkpoint = store.route.checkpoints.find((cp) => cp.id === hit.properties.id)
+            if (checkpoint) editCheckpoint(checkpoint)
+            return
+          }
+          if (!map.queryRenderedFeatures(e.point, { layers: ['route-stroke'] }).length) return
           const nearest = nearestPointOnLine(
             lineString(store.route.coordinates),
             [e.lngLat.lng, e.lngLat.lat],
             { units: 'kilometers' },
           )
-          const km = Number(nearest.properties.location?.toFixed(1) ?? 0)
-          store.addCheckpoint('split', km)
+          const km = Number(nearest.properties.location)
+          if (!requestCheckpoint('split', km)) return
           store.setNotice(
             `Split added at ${displayDistance(km)} ${unitLabel.value}. Existing route geometry was not changed.`,
           )
@@ -887,6 +901,7 @@
         map.resize()
         map.fitBounds(bounds, { padding: 55, duration: 0 })
         mapReady.value = true
+        if (pendingRouteFit) fitRoute()
         refreshMap()
         map.once('idle', () => {
           if (!map) return
@@ -942,8 +957,12 @@
     }
   }
   // Fit both the route line and any off-line imported waypoint coordinates.
+  let pendingRouteFit = false
   function fitRoute() {
-    if (!map || !store.route.coordinates.length) return
+    pendingRouteFit = true
+    if (!map || !mapReady.value || !store.route.coordinates.length || settingsOpen.value || helpOpen.value || myRoutesOpen.value || rideWithGpsOpen.value || !mapEl.value?.clientWidth || !mapEl.value?.clientHeight) return
+    map.resize()
+    pendingRouteFit = false
     const b = new maplibregl.LngLatBounds()
     store.route.coordinates.forEach((c) => b.extend(c))
     store.route.checkpoints.forEach((cp) => {
@@ -959,7 +978,7 @@
       poiNotice.value = ''
       poiError.value = ''
       await nextTick()
-      if (map && mapReady.value) fitRoute()
+      fitRoute()
     },
   )
   // Export the original route geometry; planning target edits do not reshape it.
@@ -1060,7 +1079,8 @@
     window.requestAnimationFrame(() => {
       if (!map || !mapReady.value) return
       map.resize()
-      refreshMap()
+      if (pendingRouteFit) fitRoute()
+      else refreshMap()
     })
   })
   onMounted(() => {
@@ -1072,6 +1092,13 @@
 
 <template>
   <div class="app-shell">
+    <div v-if="checkpointWarning" class="modal-backdrop" @click.self="dismissCheckpointWarning" @keydown.esc="dismissCheckpointWarning" tabindex="-1">
+      <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="checkpoint-warning-title">
+        <div class="modal-heading"><h2 id="checkpoint-warning-title">Checkpoint warning</h2><button class="modal-close" aria-label="Close warning" @click="dismissCheckpointWarning">×</button></div>
+        <p class="confirmation-note">{{ checkpointWarning }}</p>
+        <div class="modal-actions"><button class="primary-btn" @click="dismissCheckpointWarning">OK</button></div>
+      </section>
+    </div>
     <div v-if="pendingRestStop" class="modal-backdrop" @click.self="cancelPendingRestStop" @keydown.esc="cancelPendingRestStop" tabindex="-1">
       <section class="confirmation-modal panel" role="dialog" aria-modal="true" aria-labelledby="rest-stop-warning-title">
         <div class="modal-heading">
@@ -1084,8 +1111,8 @@
           <p><strong>Distance between checkpoints:</strong> {{ displayDistance(pendingRestStop.differenceKm, 2) }} {{ unitLabel }}</p>
           <p><strong>Warning threshold:</strong> {{ displayDistance(pendingRestStop.thresholdKm, 2) }} {{ unitLabel }}</p>
         </div>
-        <p class="confirmation-note">Adding it may create two checkpoints at nearly the same accumulated route distance. You can still add it if these are intentionally separate stops.</p>
-        <div class="modal-actions"><button class="secondary-btn" @click="cancelPendingRestStop">Cancel</button><button class="primary-btn" @click="confirmAddDiscoveredRestStop">Add Rest Stop Anyway</button></div>
+        <p class="confirmation-note">Adding it may create two checkpoints at nearly the same accumulated route distance. Choose a different location. No checkpoint has been added.</p>
+        <div class="modal-actions"><button class="secondary-btn" @click="cancelPendingRestStop">Cancel</button></div>
       </section>
     </div>
 
@@ -1623,15 +1650,14 @@
           </div>
         </div>
         <div class="add-actions">
-          <button @click="store.addCheckpoint('split')">＋ Add split</button
-          ><button @click="store.addCheckpoint('rest')">＋ Rest stop</button
-          ><button class="wide-action" @click="store.addCheckpoint('aid_station')">
+          <button @click="requestCheckpoint('split')">＋ Add split</button
+          ><button @click="requestCheckpoint('rest')">＋ Rest stop</button
+          ><button class="wide-action" @click="requestCheckpoint('aid_station')">
             ＋ Aid Station (A)
           </button>
         </div>
         <div class="hint">
-          Tip: click anywhere on the route map to place a split at the nearest point on the existing
-          track.
+          Tip: click the blue route line to add a split, or click an existing checkpoint to edit it.
         </div>
         <div class="sidebar-foot">
           <span>ROUTE GEOMETRY</span><strong>Preserve original roads</strong

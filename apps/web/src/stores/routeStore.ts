@@ -5,28 +5,21 @@ import type { DistanceUnit, Position, RouteCheckpoint, RoutePlan } from '../type
 import { parseRouteFile } from '../services/routeFiles'
 import { KM_PER_MILE } from '../config/appConfig'
 import { useAppSettingsStore } from './settingsStore'
+// Illustrative southwest Austin loop; not road-routed or navigation-verified.
 const demoCoordinates: Position[] = [
-  [-92.25, 37.83],
-  [-92.2, 37.87],
-  [-92.14, 37.9],
-  [-92.08, 37.91],
-  [-92.02, 37.95],
-  [-91.96, 37.98],
-  [-91.9, 38.01],
-  [-91.84, 38.04],
-  [-91.78, 38.07],
-  [-91.72, 38.1],
-  [-91.66, 38.14],
-  [-91.6, 38.17],
-  [-91.54, 38.2],
-  [-91.48, 38.23],
-  [-91.42, 38.26],
-  [-91.36, 38.29],
-  [-91.3, 38.32],
-  [-91.24, 38.35],
-  [-91.18, 38.38],
-  [-91.12, 38.41],
+  [-97.887, 30.191],
+  [-97.924, 30.192],
+  [-97.963, 30.205],
+  [-97.985, 30.235],
+  [-97.970, 30.268],
+  [-97.936, 30.275],
+  [-97.899, 30.263],
+  [-97.869, 30.241],
+  [-97.858, 30.215],
+  [-97.887, 30.191],
 ]
+const DEMO_SPEED_KMH = 12 * KM_PER_MILE
+const DEMO_TIME_LIMIT_MINUTES = 150
 // Measure the sample route with Turf so demo calculations use the same geometry model as imports.
 const DEMO_ROUTE_DISTANCE_KM = length(lineString(demoCoordinates), { units: 'kilometers' })
 const localDateString = () => {
@@ -52,18 +45,18 @@ export const useRouteStore = defineStore('route', () => {
 
   const route = ref<RoutePlan>({
     id: 'demo-route',
-    name: 'Ozark Century Challenge',
+    name: 'Austin Hill Country Loop',
     source: 'demo',
     coordinates: demoCoordinates,
     elevations: demoCoordinates.map(
-      (_, i) => 210 + Math.round(95 * Math.abs(Math.sin(i * 1.4)) + 30 * Math.sin(i * 0.45)),
+      (_, i) => 240 + Math.round(45 * Math.sin(i * Math.PI * 2 / (demoCoordinates.length - 1)) ** 2),
     ),
-    distanceKm: 0,
+    distanceKm: DEMO_ROUTE_DISTANCE_KM,
     targetDistanceKm: DEMO_ROUTE_DISTANCE_KM,
-    timeLimitMinutes: (DEMO_ROUTE_DISTANCE_KM / settings.defaultSpeedKmh) * 60,
-    averageSpeedKmh: settings.defaultSpeedKmh,
-    speedMode: settings.defaultSpeedMode,
-    distanceUnit: settings.defaultDistanceUnit,
+    timeLimitMinutes: DEMO_TIME_LIMIT_MINUTES,
+    averageSpeedKmh: DEMO_SPEED_KMH,
+    speedMode: 'overall',
+    distanceUnit: 'mi',
     startTime: '07:00',
     startDate: localDateString(),
     clockFormat: settings.defaultClockFormat,
@@ -72,24 +65,25 @@ export const useRouteStore = defineStore('route', () => {
         id: 'cp-1',
         type: 'split',
         name: 'Split 1',
-        distanceKm: 40,
+        distanceKm: DEMO_ROUTE_DISTANCE_KM * 0.25,
         restDurationMinutes: 0,
-        averageSpeedKmh: 23,
+        averageSpeedKmh: DEMO_SPEED_KMH,
       },
       {
         id: 'cp-2',
         type: 'rest',
-        name: 'Convenience Store',
-        distanceKm: 75,
-        restDurationMinutes: 20,
+        name: 'Rest Stop',
+        distanceKm: DEMO_ROUTE_DISTANCE_KM * 0.50,
+        restDurationMinutes: 10,
+        averageSpeedKmh: DEMO_SPEED_KMH,
       },
       {
         id: 'cp-3',
-        type: 'split',
-        name: 'Split 2',
-        distanceKm: 120,
-        restDurationMinutes: 0,
-        averageSpeedKmh: 21,
+        type: 'aid_station',
+        name: 'Aid Station',
+        distanceKm: DEMO_ROUTE_DISTANCE_KM * 0.75,
+        restDurationMinutes: 5,
+        averageSpeedKmh: DEMO_SPEED_KMH,
       },
       {
         id: 'cp-finish',
@@ -97,7 +91,7 @@ export const useRouteStore = defineStore('route', () => {
         name: 'Finish',
         distanceKm: DEMO_ROUTE_DISTANCE_KM,
         restDurationMinutes: 0,
-        averageSpeedKmh: 22,
+        averageSpeedKmh: DEMO_SPEED_KMH,
       },
     ],
   })

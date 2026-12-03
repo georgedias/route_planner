@@ -1,5 +1,7 @@
 node_modules
 **/node_modules
+backups
+**/backups
 dist
 **/dist
 .env

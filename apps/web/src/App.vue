@@ -2,6 +2,8 @@
   import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   // import maplibregl, { type Map as MlMap, type GeoJSONSource } from 'maplibre-gl'
   import * as maplibregl from 'maplibre-gl'
+ // import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-csp-worker.js?url'
+  import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
   import type { Map as MlMap, GeoJSONSource } from 'maplibre-gl'
   import { lineString, nearestPointOnLine } from '@turf/turf'
   import { useRouteStore } from './stores/routeStore'
@@ -129,6 +131,7 @@
   const editorOpen = ref(false)
   const checkpointDraft = ref<RouteCheckpoint | null>(null)
   let map: MlMap | null = null
+  let checkpointLabels: InstanceType<typeof maplibregl.Marker>[] = []
   const unitLabel = computed(() => store.route.distanceUnit)
   // Route distances and speeds stay canonical in km and km/h inside the store.
   const speedLabel = computed(() => (store.route.distanceUnit === 'mi' ? 'mph' : 'km/h'))
@@ -717,7 +720,7 @@
     return {
       type: 'Feature' as const,
       properties: {},
-      geometry: { type: 'LineString' as const, coordinates: store.route.coordinates },
+      geometry: { type: 'LineString' as const, coordinates: store.route.coordinates.map((coordinate) => [...coordinate]) },
     }
   }
   function checkpointGeoJson() {
@@ -733,7 +736,7 @@
         },
         geometry: {
           type: 'Point' as const,
-          coordinates: cp.coordinates ?? store.pointAt(cp.distanceKm),
+          coordinates: [...(cp.coordinates ?? store.pointAt(cp.distanceKm))],
         },
       })),
     }
@@ -757,21 +760,23 @@
     routeSource?.setData(routeGeoJson() as never)
     cpSource?.setData(checkpointGeoJson() as never)
     poiSource?.setData(discoveryGeoJson() as never)
-    if (map.getLayer('checkpoint-labels'))
-      map.setLayoutProperty('checkpoint-labels', 'text-field', [
-        'concat',
-        ['to-string', ['round', ['get', 'distance']]],
-        ' ',
-        unitLabel.value,
-        ' · ',
-        ['get', 'name'],
-      ])
+    checkpointLabels.forEach((marker) => marker.remove())
+    checkpointLabels = []
+    for (const cp of store.route.checkpoints) {
+      const label = document.createElement('span')
+      label.textContent = `${Math.round(store.fromKm(cp.distanceKm))} ${unitLabel.value} · ${cp.name}`
+      label.style.cssText = 'font: 600 11px Arial,sans-serif;color:white;text-shadow: -1px -1px 1px #142334,1px 1px 2px #142334;background:#142334cc;padding:2px 4px;border-radius:3px;white-space:nowrap;pointer-events:none;'
+      const marker = new maplibregl.Marker({ element: label, anchor: 'top', offset: [0, 12] })
+        .setLngLat(cp.coordinates ?? store.pointAt(cp.distanceKm)).addTo(map)
+      checkpointLabels.push(marker)
+    }
   }
   // Create the map once, then add route and checkpoint layers after its style loads.
-  // An empty attributionControl object disables the built-in control while the
-  // OpenStreetMap attribution remains available through the raster source metadata.
+  // Preserve the MapLibre attribution options and OpenStreetMap source attribution.
   function initMap() {
     if (!mapEl.value) return
+    maplibregl.setWorkerUrl(maplibreWorkerUrl)
+    console.info('[ERP MapLibre] Explicit worker URL', maplibreWorkerUrl)
     map = new maplibregl.Map({
       container: mapEl.value,
       style: {
@@ -791,111 +796,120 @@
       attributionControl: {},
     })
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
-    map.on('load', () => {
-      if (!map) return
-      map.addSource('route-line', { type: 'geojson', data: routeGeoJson() as never })
-      map.addLayer({
-        id: 'route-casing',
-        type: 'line',
-        source: 'route-line',
-        paint: { 'line-color': '#092b45', 'line-width': 9, 'line-opacity': 0.85 },
-      })
-      map.addLayer({
-        id: 'route-stroke',
-        type: 'line',
-        source: 'route-line',
-        paint: { 'line-color': '#168cf5', 'line-width': 5, 'line-opacity': 0.98 },
-      })
-      map.addSource('route-checkpoints', { type: 'geojson', data: checkpointGeoJson() as never })
-      map.addLayer({
-        id: 'checkpoint-circles',
-        type: 'circle',
-        source: 'route-checkpoints',
-        paint: {
-          'circle-radius': 9,
-          'circle-color': [
-            'match',
-            ['get', 'type'],
-            'rest',
-            '#f59e0b',
-            'aid_station',
-            '#a78bfa',
-            'finish',
-            '#22c55e',
-            '#38bdf8',
-          ],
-          'circle-stroke-width': 3,
-          'circle-stroke-color': '#fff',
-        },
-      })
-      map.addLayer({
-        id: 'checkpoint-labels',
-        type: 'symbol',
-        source: 'route-checkpoints',
-        layout: {
-          'text-field': [
-            'concat',
-            ['to-string', ['round', ['get', 'distance']]],
-            ' ',
-            unitLabel.value,
-            ' · ',
-            ['get', 'name'],
-          ],
-          'text-offset': [0, 1.7],
-          'text-size': 11,
-          'text-anchor': 'top',
-          'text-font': ['Open Sans Bold', 'Arial Unicode MS Bold'],
-        },
-        paint: { 'text-color': '#fff', 'text-halo-color': '#142334', 'text-halo-width': 2 },
-      })
-      map.addSource('rest-stop-discovery', { type: 'geojson', data: discoveryGeoJson() as never })
-      map.addLayer({
-        id: 'rest-stop-discovery-circles',
-        type: 'circle',
-        source: 'rest-stop-discovery',
-        paint: {
-          'circle-radius': 7,
-          'circle-color': [
-            'match', ['get', 'category'],
-            'convenience', '#16a34a',
-            'fuel', '#f97316',
-            'food', '#a855f7',
-            'restrooms', '#2563eb',
-            'water', '#0891b2',
-            '#64748b',
-          ],
-          'circle-stroke-width': 2,
-          'circle-stroke-color': '#ffffff',
-        },
-      })
-      map.on('click', (e) => {
-        if (!map || store.route.coordinates.length < 2) return
-        // Clicking a discovered place selects that marker; it must not also add a split.
-        if (map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] }).length) return
-        const nearest = nearestPointOnLine(
-          lineString(store.route.coordinates),
-          [e.lngLat.lng, e.lngLat.lat],
-          { units: 'kilometers' },
-        )
-        const km = Number(nearest.properties.location?.toFixed(1) ?? 0)
-        store.addCheckpoint('split', km)
-        store.setNotice(
-          `Split added at ${displayDistance(km)} ${unitLabel.value}. Existing route geometry was not changed.`,
-        )
-      })
-      const bounds = new maplibregl.LngLatBounds()
-      store.route.coordinates.forEach((c) => bounds.extend(c))
-      store.route.checkpoints.forEach((cp) => {
-        if (cp.coordinates) bounds.extend(cp.coordinates)
-      })
-      map.resize()
-      map.fitBounds(bounds, { padding: 55, duration: 0 })
-      mapReady.value = true
-    })
     map.on('error', (e) => {
-      if (String(e.error?.message || '').includes('tile'))
-        mapError.value = 'Map tiles may be unavailable. Check your internet connection.'
+      console.error('[ERP MapLibre]', e.error ?? e)
+
+      if (String(e.error?.message || '').includes('tile')) {
+        mapError.value =
+          'Map tiles may be unavailable. Check your internet connection.'
+      }
     })
+    // Initialize overlays when the style is ready, without waiting for raster tiles.
+    map.once('style.load', () => {
+      console.info('[ERP MapLibre] Style loaded; initializing overlays')
+      try {
+        if (!map) return
+        map.addSource('route-line', { type: 'geojson', data: routeGeoJson() as never })
+        map.addLayer({
+          id: 'route-casing',
+          type: 'line',
+          source: 'route-line',
+          paint: { 'line-color': '#092b45', 'line-width': 9, 'line-opacity': 0.85 },
+        })
+        map.addLayer({
+          id: 'route-stroke',
+          type: 'line',
+          source: 'route-line',
+          paint: { 'line-color': '#168cf5', 'line-width': 5, 'line-opacity': 0.98 },
+        })
+        map.addSource('route-checkpoints', { type: 'geojson', data: checkpointGeoJson() as never })
+        map.addLayer({
+          id: 'checkpoint-circles',
+          type: 'circle',
+          source: 'route-checkpoints',
+          paint: {
+            'circle-radius': 9,
+            'circle-color': [
+              'match',
+              ['get', 'type'],
+              'rest',
+              '#f59e0b',
+              'aid_station',
+              '#a78bfa',
+              'finish',
+              '#22c55e',
+              '#38bdf8',
+            ],
+            'circle-stroke-width': 3,
+            'circle-stroke-color': '#fff',
+          },
+        })
+        map.addSource('rest-stop-discovery', { type: 'geojson', data: discoveryGeoJson() as never })
+        map.addLayer({
+          id: 'rest-stop-discovery-circles',
+          type: 'circle',
+          source: 'rest-stop-discovery',
+          paint: {
+            'circle-radius': 7,
+            'circle-color': [
+              'match', ['get', 'category'],
+              'convenience', '#16a34a',
+              'fuel', '#f97316',
+              'food', '#a855f7',
+              'restrooms', '#2563eb',
+              'water', '#0891b2',
+              '#64748b',
+            ],
+            'circle-stroke-width': 2,
+            'circle-stroke-color': '#ffffff',
+          },
+        })
+        map.on('click', (e) => {
+          if (!map || store.route.coordinates.length < 2) return
+          // Clicking a discovered place selects that marker; it must not also add a split.
+          if (map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] }).length) return
+          const nearest = nearestPointOnLine(
+            lineString(store.route.coordinates),
+            [e.lngLat.lng, e.lngLat.lat],
+            { units: 'kilometers' },
+          )
+          const km = Number(nearest.properties.location?.toFixed(1) ?? 0)
+          store.addCheckpoint('split', km)
+          store.setNotice(
+            `Split added at ${displayDistance(km)} ${unitLabel.value}. Existing route geometry was not changed.`,
+          )
+        })
+        const bounds = new maplibregl.LngLatBounds()
+        store.route.coordinates.forEach((c) => bounds.extend(c))
+        store.route.checkpoints.forEach((cp) => {
+          if (cp.coordinates) bounds.extend(cp.coordinates)
+        })
+        map.resize()
+        map.fitBounds(bounds, { padding: 55, duration: 0 })
+        mapReady.value = true
+        refreshMap()
+        map.once('idle', () => {
+          if (!map) return
+          console.info('[ERP MapLibre] Render diagnostics', {
+            routeLoaded: map.isSourceLoaded('route-line'),
+            checkpointsLoaded: map.isSourceLoaded('route-checkpoints'),
+            routeFeatures: map.queryRenderedFeatures({ layers: ['route-stroke'] }).length,
+            checkpointFeatures: map.queryRenderedFeatures({ layers: ['checkpoint-circles'] }).length,
+            labels: checkpointLabels.length,
+          })
+        })
+        console.info('[ERP MapLibre] Overlays initialized', {
+          routeCoordinates: store.route.coordinates.length,
+          checkpoints: store.route.checkpoints.length,
+          sources: ['route-line', 'route-checkpoints', 'rest-stop-discovery'].map((id) => ({ id, present: !!map?.getSource(id) })),
+          layers: ['route-casing', 'route-stroke', 'checkpoint-circles', 'rest-stop-discovery-circles'].map((id) => ({ id, present: !!map?.getLayer(id) })),
+        })
+      } catch (error) {
+        console.error('[ERP MapLibre] Overlay initialization failed', error)
+        mapError.value = 'Map overlay initialization failed. See browser console.'
+      }
+    })
+
   }
   function openFilePicker() {
     if (uploadingRoute.value) return

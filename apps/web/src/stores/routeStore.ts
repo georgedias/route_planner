@@ -282,6 +282,27 @@ export const useRouteStore = defineStore('route', () => {
     normalizeCheckpoints()
     return true
   }
+  function checkpointConflicts(km: number, excludeId?: string) {
+    return route.value.checkpoints.filter(cp => cp.id !== excludeId && Math.abs(cp.distanceKm - km) <= Math.max(0, settings.duplicateCheckpointThresholdKm)).sort((a,b) => Math.abs(a.distanceKm-km)-Math.abs(b.distanceKm-km))
+  }
+  function commitCheckpoint(draft: RouteCheckpoint, replaceId?: string) {
+    const finishKm = route.value.checkpoints.find(cp => cp.type === 'finish')?.distanceKm ?? route.value.targetDistanceKm
+    if (draft.type === 'finish' || !draft.name.trim() || !Number.isFinite(draft.distanceKm) || draft.distanceKm <= 0 || draft.distanceKm > distanceKm.value || draft.distanceKm >= finishKm || !Number.isFinite(draft.averageSpeedKmh) || (draft.averageSpeedKmh ?? 0) <= 0 || !Number.isFinite(draft.restDurationMinutes) || draft.restDurationMinutes < 0) {
+      error.value = 'Enter a valid name, distance before Finish, positive speed and non-negative stop duration.'
+      return false
+    }
+    const conflicts = checkpointConflicts(draft.distanceKm)
+    if (replaceId && (conflicts.length !== 1 || conflicts[0].id !== replaceId || conflicts[0].type === 'finish')) {
+      error.value = 'Replacement is no longer valid or would leave another proximity conflict.'
+      return false
+    }
+    if (!replaceId && conflicts.length) { error.value = 'Checkpoint proximity conflict.'; return false }
+    const next = { ...draft, name: draft.name.trim(), id: replaceId ?? createCheckpointId() }
+    route.value.checkpoints = replaceId ? route.value.checkpoints.map(cp => cp.id === replaceId ? next : cp) : [...route.value.checkpoints, next]
+    normalizeCheckpoints()
+    error.value = ''
+    return true
+  }
   function removeCheckpoint(id: string) {
     route.value.checkpoints = route.value.checkpoints.filter((c) => c.id !== id)
   }
@@ -403,6 +424,8 @@ export const useRouteStore = defineStore('route', () => {
     setDistanceUnit,
     pointAt,
     addCheckpoint,
+    checkpointConflicts,
+    commitCheckpoint,
     removeCheckpoint,
     updateCheckpoint,
     importFile,

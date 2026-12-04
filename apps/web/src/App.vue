@@ -348,58 +348,46 @@
   }
   
   const checkpointWarning = ref('')
-  function requestCheckpoint(type: 'split' | 'rest' | 'aid_station', km?: number) {
-    if (!store.addCheckpoint(type, km)) {
-      checkpointWarning.value = store.error
-      return false
-    }
+  const creatingCheckpoint = ref(false)
+  const creationTypeEditable = ref(false)
+  const checkpointEditorError = ref('')
+  function defaultCheckpointName(type: CheckpointType) {
+    return type === 'split' ? 'Split' : type === 'rest' ? 'Rest Stop' : type === 'aid_station' ? 'Aid Station' : 'Finish'
+  }
+  const creationPlace = ref<RestStopCandidate | null>(null)
+  const creationDistance = ref<number | string>('')
+  const replacementCandidates = ref<RouteCheckpoint[]>([])
+  function requestCheckpoint(type: 'split' | 'rest' | 'aid_station', km?: number, place?: RestStopCandidate, allowTypeChange = false) {
+    creatingCheckpoint.value = true
+    creationTypeEditable.value = allowTypeChange
+    checkpointEditorError.value = ''
+    creationPlace.value = place ?? null
+    creationDistance.value = km === undefined ? '' : Number(displayDistance(km, 4))
+    checkpointDraft.value = { id: '', type, name: place ? place.name || poiCategoryLabels[place.category] : defaultCheckpointName(type), distanceKm: km ?? 0, averageSpeedKmh: store.route.averageSpeedKmh, restDurationMinutes: type === 'split' ? 0 : 15 }
+    editorOpen.value = true
     return true
   }
   function dismissCheckpointWarning() {
     checkpointWarning.value = ''
+    replacementCandidates.value = []
     store.error = ''
   }
-  function commitDiscoveredRestStop(place: RestStopCandidate) {
-    const distanceKm = Math.max(0, Math.min(place.distanceAlongRouteKm, store.distanceKm))
-    const existingIds = new Set(store.route.checkpoints.map((checkpoint) => checkpoint.id))
-    if (!requestCheckpoint('rest', distanceKm)) return
-    const added = store.route.checkpoints.find((checkpoint) => !existingIds.has(checkpoint.id))
-    if (added) {
-      store.updateCheckpoint({
-        ...added,
-        name: place.name || poiCategoryLabels[place.category],
-        coordinates: [place.longitude, place.latitude],
-      })
-    }
-    poiResults.value = poiResults.value.filter((result) => result.id !== place.id)
+  function cancelCreationWarning() { dismissCheckpointWarning(); closeEditor() }
+  function finishCreation(replaceId?: string) {
+    const draft = checkpointDraft.value
+    if (!draft) return
+    if (!store.commitCheckpoint(draft, replaceId)) { checkpointWarning.value = store.error; return }
+    if (creationPlace.value) poiResults.value = poiResults.value.filter(p => p.id !== creationPlace.value?.id)
+    store.setNotice(`Checkpoint “${draft.name}” ${replaceId ? 'replaced' : 'added'}.`)
+    dismissCheckpointWarning()
+    closeEditor()
     refreshMap()
-    store.setNotice(`Added ${place.name || poiCategoryLabels[place.category]} as a Rest Stop checkpoint. Route geometry was not changed.`)
   }
-
   function addDiscoveredRestStop(place: RestStopCandidate) {
-    const distanceKm = Math.max(0, Math.min(place.distanceAlongRouteKm, store.distanceKm))
-    const thresholdKm = settings.duplicateCheckpointThresholdKm
-    const nearbyCheckpoint = store.route.checkpoints
-      .map((checkpoint) => ({ checkpoint, differenceKm: Math.abs(checkpoint.distanceKm - distanceKm) }))
-      .filter((item) => item.differenceKm <= thresholdKm)
-      .sort((left, right) => left.differenceKm - right.differenceKm)[0]
-
-    if (nearbyCheckpoint) {
-      pendingRestStop.value = {
-        place,
-        checkpointName: nearbyCheckpoint.checkpoint.name || 'Existing checkpoint',
-        differenceKm: nearbyCheckpoint.differenceKm,
-        thresholdKm,
-      }
-      return
-    }
-    commitDiscoveredRestStop(place)
+    requestCheckpoint('rest', place.distanceAlongRouteKm, place)
   }
-
-  function cancelPendingRestStop() {
-    pendingRestStop.value = null
-  }
-
+  function commitDiscoveredRestStop(place: RestStopCandidate) { pendingRestStop.value = null; addDiscoveredRestStop(place) }
+  function cancelPendingRestStop() { pendingRestStop.value = null }
 
   function xmlEscape(value: string) {
     return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character] || character)
@@ -888,10 +876,7 @@
             { units: 'kilometers' },
           )
           const km = Number(nearest.properties.location)
-          if (!requestCheckpoint('split', km)) return
-          store.setNotice(
-            `Split added at ${displayDistance(km)} ${unitLabel.value}. Existing route geometry was not changed.`,
-          )
+          requestCheckpoint('split', km, undefined, true)
         })
         const bounds = new maplibregl.LngLatBounds()
         store.route.coordinates.forEach((c) => bounds.extend(c))
@@ -1011,6 +996,9 @@
     )
   }
   function editCheckpoint(cp: RouteCheckpoint) {
+    creatingCheckpoint.value = false
+    checkpointEditorError.value = ''
+    creationPlace.value = null
     checkpointDraft.value = {
       ...cp,
       averageSpeedKmh: cp.averageSpeedKmh ?? store.route.averageSpeedKmh,
@@ -1020,19 +1008,34 @@
   }
   function closeEditor() {
     editorOpen.value = false
+    checkpointEditorError.value = ''
+    creationTypeEditable.value = false
+    creatingCheckpoint.value = false
+    creationPlace.value = null
     checkpointDraft.value = null
   }
   // Validate and persist the edited checkpoint, keeping Finish tied to target distance.
   function saveCheckpoint() {
     const draft = checkpointDraft.value
     if (!draft) return
+    if (creatingCheckpoint.value) {
+      if (creationDistance.value === "" || !Number.isFinite(Number(creationDistance.value))) { checkpointEditorError.value = "Enter a checkpoint distance."; return }
+      draft.distanceKm = store.toKm(Number(creationDistance.value))
+      const place = creationPlace.value
+      draft.coordinates = place && Math.abs(draft.distanceKm - place.distanceAlongRouteKm) < 0.001 ? [place.longitude, place.latitude] : undefined
+      if (!draft.name.trim() || draft.distanceKm <= 0 || draft.distanceKm > store.distanceKm || draft.distanceKm >= store.route.targetDistanceKm || !Number.isFinite(draft.averageSpeedKmh) || (draft.averageSpeedKmh ?? 0) <= 0 || !Number.isFinite(draft.restDurationMinutes) || draft.restDurationMinutes < 0) { checkpointEditorError.value = "Enter a valid name, distance before Finish, speed and stop duration."; return }
+      replacementCandidates.value = store.checkpointConflicts(draft.distanceKm)
+      if (replacementCandidates.value.length) { checkpointWarning.value = "The proposed checkpoint is within the configured proximity threshold."; return }
+      finishCreation()
+      return
+    }
     if (
       !draft.name.trim() ||
       !Number.isFinite(draft.distanceKm) ||
       draft.distanceKm < 0 ||
       (draft.type !== 'finish' && draft.distanceKm > store.distanceKm)
     ) {
-      store.error = `Enter a name and a distance between 0 and ${displayDistance(store.distanceKm)} ${unitLabel.value}.`
+      checkpointEditorError.value = `Enter a name and a distance between 0 and ${displayDistance(store.distanceKm)} ${unitLabel.value}.`
       return
     }
     if (
@@ -1041,18 +1044,27 @@
       !Number.isFinite(draft.averageSpeedKmh) ||
       (draft.averageSpeedKmh ?? 0) <= 0
     ) {
-      store.error = 'Enter a valid segment speed and a non-negative stop duration.'
+      checkpointEditorError.value = 'Enter a valid segment speed and a non-negative stop duration.'
       return
     }
     const updated = { ...draft, name: draft.name.trim() }
     if (updated.type === 'finish') updated.distanceKm = store.route.targetDistanceKm
     store.updateCheckpoint(updated)
-    store.error = ''
+    checkpointEditorError.value = ''
     store.setNotice(`${typeLabel(updated.type)} “${updated.name}” updated.`)
     closeEditor()
   }
   function onCheckpointTypeChange(type: CheckpointType) {
     if (!checkpointDraft.value) return
+    if (creatingCheckpoint.value) {
+      if (!creationTypeEditable.value || type === 'finish') return
+      const draft = checkpointDraft.value
+      const oldType = draft.type
+      if (draft.name === defaultCheckpointName(oldType)) draft.name = defaultCheckpointName(type)
+      if (draft.restDurationMinutes === (oldType === 'split' ? 0 : 15)) draft.restDurationMinutes = type === 'split' ? 0 : 15
+      draft.type = type
+      return
+    }
     checkpointDraft.value.type = type
     if (type === 'finish') {
       checkpointDraft.value.name = 'Finish'
@@ -1096,7 +1108,13 @@
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="checkpoint-warning-title">
         <div class="modal-heading"><h2 id="checkpoint-warning-title">Checkpoint warning</h2><button class="modal-close" aria-label="Close warning" @click="dismissCheckpointWarning">×</button></div>
         <p class="confirmation-note">{{ checkpointWarning }}</p>
-        <div class="modal-actions"><button class="primary-btn" @click="dismissCheckpointWarning">OK</button></div>
+        <div v-if="checkpointDraft" class="confirmation-details">
+          <p>Proposed: {{ checkpointDraft.name }} ({{ typeLabel(checkpointDraft.type) }}) — {{ displayDistance(checkpointDraft.distanceKm, 2) }} {{ unitLabel }}</p>
+          <p v-for="cp in replacementCandidates" :key="cp.id">Existing: {{ cp.name }} ({{ typeLabel(cp.type) }}) — {{ displayDistance(cp.distanceKm, 2) }} {{ unitLabel }}; separation {{ displayDistance(Math.abs(cp.distanceKm - checkpointDraft.distanceKm), 2) }} {{ unitLabel }}</p>
+          <p>Threshold: {{ displayDistance(settings.duplicateCheckpointThresholdKm, 2) }} {{ unitLabel }}</p>
+          <p v-if="replacementCandidates.length > 1 || replacementCandidates.some(cp => cp.type === 'finish')">Replacement unavailable: Finish is protected and all other conflicts must be resolved.</p>
+        </div>
+        <div class="modal-actions"><button class="secondary-btn" @click="cancelCreationWarning">Cancel</button><button class="secondary-btn" @click="dismissCheckpointWarning">Edit Location</button><button v-if="replacementCandidates.length === 1 && replacementCandidates[0].type !== 'finish'" class="primary-btn" @click="finishCreation(replacementCandidates[0].id)">Replace Existing Checkpoint</button></div>
       </section>
     </div>
     <div v-if="pendingRestStop" class="modal-backdrop" @click.self="cancelPendingRestStop" @keydown.esc="cancelPendingRestStop" tabindex="-1">
@@ -1901,7 +1919,7 @@
       </div>
     </footer>
     <div
-      v-if="editorOpen && checkpointDraft"
+      v-if="editorOpen && checkpointDraft && !checkpointWarning"
       class="modal-backdrop"
       @click.self="closeEditor"
       @keydown.esc="closeEditor"
@@ -1915,7 +1933,7 @@
         <div class="modal-heading">
           <div>
             <span class="section-label">ROUTE PLANNING</span>
-            <h2 id="checkpoint-editor-title">Edit checkpoint</h2>
+            <h2 id="checkpoint-editor-title">{{ creatingCheckpoint ? "Add checkpoint" : "Edit checkpoint" }}</h2>
             <p>Configure every planning value for this checkpoint.</p>
           </div>
           <button class="modal-close" aria-label="Close editor" @click="closeEditor">×</button>
@@ -1924,6 +1942,7 @@
           <label
             >Checkpoint type<select
               :value="checkpointDraft.type"
+              :disabled="creatingCheckpoint && !creationTypeEditable"
               @change="
                 onCheckpointTypeChange(($event.target as HTMLSelectElement).value as CheckpointType)
               "
@@ -1931,12 +1950,13 @@
               <option value="split">Split</option>
               <option value="rest">Rest stop</option>
               <option value="aid_station">Aid Station (A)</option>
-              <option value="finish">Finish</option>
+              <option v-if="!creatingCheckpoint" value="finish">Finish</option>
             </select></label
           >
           <label>Checkpoint name<input v-model="checkpointDraft.name" maxlength="80" /></label>
           <label
             >Distance from route start ({{ unitLabel }})<input
+              v-if="!creatingCheckpoint"
               v-model.number="draftDistanceDisplay"
               type="number"
               min="0"
@@ -1950,7 +1970,7 @@
               "
               step="0.1"
               :disabled="checkpointDraft.type === 'finish'"
-          /></label>
+          /><input v-else v-model.number="creationDistance" type="number" min="0" step="0.01" placeholder="Enter distance" /></label>
           <label
             >Average speed for preceding segment ({{ speedLabel }})<input
               v-model.number="draftSpeedDisplay"
@@ -1975,10 +1995,10 @@
             >
           </div>
         </div>
-        <div v-if="store.error" class="modal-error">{{ store.error }}</div>
+        <div v-if="checkpointEditorError" class="modal-error">{{ checkpointEditorError }}</div>
         <div class="modal-actions">
           <button class="secondary-btn" @click="closeEditor">Cancel</button
-          ><button class="primary-btn" @click="saveCheckpoint">Save checkpoint</button>
+          ><button class="primary-btn" @click="saveCheckpoint">{{ creatingCheckpoint ? "Add Checkpoint" : "Save checkpoint" }}</button>
         </div>
       </section>
     </div>

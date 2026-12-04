@@ -1505,6 +1505,7 @@
           <a href="#help-checkpoints">Checkpoints</a>
           <a href="#help-speed-timing">Speed &amp; timing</a>
           <a href="#help-files">GPX / TCX files</a>
+          <a href="#help-discovery">Rest Stop Discovery</a>
           <a href="#help-printing">Cheat sheet</a>
           <a href="#help-settings">Settings</a>
           <a href="#help-availability">Availability</a>
@@ -1566,8 +1567,8 @@
         <section id="help-route-planning" class="help-section panel">
           <h2>2. Route planning and map</h2>
           <ul>
-            <li><strong>Target distance</strong> is the distance you intend to plan for. It does not reshape or reroute the imported track.</li>
-            <li><strong>Map</strong> displays the route geometry and checkpoint locations. Select a point on the route to add a Split at the nearest position on the existing track.</li>
+            <li><strong>Target distance</strong> is the distance you intend to plan for. It does not reshape or reroute the imported track. If the target differs from the track distance, review the distance mismatch before riding.</li>
+            <li><strong>Map</strong> displays the route geometry and checkpoint locations. Click the route to open the new checkpoint editor at the selected distance. Choose Split, Rest Stop, or Aid Station. Clicking away from the route does not add a checkpoint. Clicking an existing checkpoint opens its editor.</li>
             <li><strong>Fit route</strong> recentres the map so the route and checkpoints are visible.</li>
             <li><strong>Elevation profile</strong> displays available elevation data and estimated total elevation gain. Some files do not contain elevation data.</li>
             <li><strong>Route summary</strong> shows route distance, elevation gain, riding time, stop time, elapsed time, and whether the plan meets its configured limits.</li>
@@ -1578,10 +1579,25 @@
           <h2>3. Checkpoints</h2>
           <p>Checkpoints define the places and distances used to calculate your schedule.</p>
           <ul>
-            <li><strong>Split</strong> marks a point along the route without a planned stop.</li>
-            <li><strong>Rest stop</strong> adds a planned stop and its duration.</li>
-            <li><strong>Aid Station (A)</strong> marks a supply or control stop. Enter its planned stop duration in the checkpoint editor.</li>
+            <li><strong>Split</strong> marks a point along the route and defaults to zero minutes of stop time.</li>
+            <li><strong>Rest stop</strong> adds a planned stop and defaults to 15 minutes.</li>
+            <li><strong>Aid Station (A)</strong> marks a supply or control stop and defaults to 15 minutes.</li>
             <li><strong>Finish</strong> marks the end of the plan and is tied to the target distance. It shows an estimated arrival, not a departure.</li>
+          </ul>
+          <h3>Adding checkpoints</h3>
+          <ol>
+            <li>Use Add split, Rest stop, or Aid Station in the checkpoint panel. The type is fixed, the name is prefilled, and the distance starts empty.</li>
+            <li>Alternatively, click the route on the map. The distance is prefilled and the type defaults to Split, but you can select another type. Finish is not available for new checkpoints.</li>
+            <li>Review the name, distance from the start, average speed for the preceding segment, and stop duration. Distance must be greater than zero, within the track and before Finish. Speed must be positive and stop duration cannot be negative.</li>
+            <li>Changing the type of a map-created checkpoint updates default names and stop durations, while retaining customized values, distance and speed.</li>
+            <li>Save the checkpoint. Validation errors appear in the dialog; correct them or cancel without adding a checkpoint.</li>
+          </ol>
+          <h3>Proximity warnings and replacement</h3>
+          <p>When a new checkpoint is within the configured proximity threshold of an existing checkpoint, the planner displays a warning before saving.</p>
+          <ul>
+            <li><strong>Cancel:</strong> discard the proposed checkpoint and leave the existing plan unchanged.</li>
+            <li><strong>Edit Location:</strong> return to the editor with the entered values preserved.</li>
+            <li><strong>Replace Existing Checkpoint:</strong> replace a single conflicting non-Finish checkpoint with the proposed values. The checkpoint count and route geometry remain unchanged. Replacement is unavailable when multiple checkpoints conflict or when the conflict is Finish.</li>
           </ul>
           <p>
             Use the Edit control in the checkpoint list or table to change a checkpoint's name,
@@ -1593,7 +1609,7 @@
         <section id="help-speed-timing" class="help-section panel">
           <h2>4. Speed and timing</h2>
           <ul>
-            <li><strong>Overall speed</strong> applies one average riding speed across the route. When this option is selected, speed changes to checkpoint(s) are not applicable.</li>
+            <li><strong>Overall speed</strong> applies one average riding speed across the route. Individual checkpoint speeds can be stored, but they do not control segment timing in overall speed mode.</li>
             <li><strong>Speed for each segment</strong> lets you enter a speed for each leg ending at a checkpoint. The calculated overall average updates from the segment riding times and planned stops.</li>
             <li><strong>Riding average</strong> reflects moving time. <strong>Elapsed average</strong> includes planned stop time.</li>
             <li>Estimated arrival and departure times use the ride start date/time, segment speeds, and planned checkpoint stops. Finish has an arrival time only.</li>
@@ -1611,8 +1627,20 @@
           <p>For best results, use a route file that contains track points and, when available, elevation data.</p>
         </section>
 
+        <section id="help-discovery" class="help-section panel">
+          <h2>6. Rest Stop Discovery</h2>
+          <p>With the API available, search along the route for convenience stores and supermarkets, fuel stations, cafés and restaurants, public toilets, and drinking-water points.</p>
+          <ol>
+            <li>Select the desired categories and search radius (500 m, 1 km, 2 km, or 5 km).</li>
+            <li>Run the search and review results on the map and in the discovery panel.</li>
+            <li>Select a result to add it as a Rest Stop. Its name and approximate distance along the route are prefilled. Review the speed and stop duration before saving.</li>
+            <li>If a proximity warning appears, use the same cancellation, location editing, or replacement options described above.</li>
+          </ol>
+          <p>Discovery does not reroute the track. Route coordinates are sent to the configured Overpass service. OpenStreetMap data may be incomplete or outdated; distances from the route are straight-line estimates, not road detours. Verify access, opening hours, and supplies independently.</p>
+        </section>
+
         <section id="help-printing" class="help-section panel">
-          <h2>6. Checkpoint cheat sheet</h2>
+          <h2>7. Checkpoint cheat sheet</h2>
           <ol>
             <li>Select <strong>Print checkpoints</strong> above the Checkpoint Details table.</li>
             <li>All checkpoints are selected initially. Use the individual checkboxes or Select all checkpoints to choose what to print.</li>
@@ -1625,29 +1653,29 @@
         </section>
 
         <section id="help-settings" class="help-section panel">
-          <h2>7. Application settings</h2>
+          <h2>8. Application settings</h2>
           <p>
-            Settings control the defaults used when creating or importing routes. They do not
-            overwrite the settings of a route that is already open.
+            Settings control defaults used when creating or importing routes without overwriting the current route’s planning values. The checkpoint proximity threshold applies to new checkpoint creation.
           </p>
           <ul>
             <li>Default distance unit: miles or kilometres.</li>
             <li>Default average speed: the starting speed for a new route.</li>
             <li>Default speed planning method: one overall speed or speed for each segment.</li>
             <li>Default clock format: 12-hour or 24-hour.</li>
+            <li>Checkpoint proximity threshold: controls how close a proposed checkpoint can be to an existing checkpoint before a warning appears.</li>
           </ul>
           <p>Use Restore defaults to return application preferences to their original values.</p>
         </section>
 
         <section id="help-availability" class="help-section panel">
-          <h2>8. Current availability and planned features</h2>
+          <h2>9. Current availability and planned features</h2>
           <ul>
             <li><strong>Local mode:</strong> the active route is saved in this browser's local storage database (IndexedDB, with a localStorage fallback). It is available again when you reopen the application in the same browser profile and at the same local address.</li>
             <li><strong>GPX / TCX:</strong> route import is available; GPX export is available.</li>
             <li><strong>Ride with GPS:</strong> account connection and route import are available when the secure integration API is configured. Imported routes are saved locally in this browser. Exporting or modifying Ride with GPS routes is not supported.</li>
             <li><strong>My Routes:</strong> locally saved route library is available in this browser. Hosted route storage and transfers are planned.</li>
-            <li><strong>Hosted mode:</strong> the API/database foundation exists, but account authentication and hosted route saving/loading are not implemented. Do not assume routes are being saved to a hosted account.</li>
-            <li><strong>Places along route:</strong> points-of-interest search is planned and is not active yet.</li>
+            <li><strong>Hosted mode:</strong> the API can run with or without the optional database. Ride with GPS and Rest Stop Discovery require the API and appropriate configuration. ERP account authentication and hosted route saving/loading are not implemented. Do not assume routes are being saved to a hosted account.</li>
+            <li><strong>Places along route:</strong> Rest Stop Discovery is available when the API and Overpass service are reachable.</li>
           </ul>
         </section>
       </div>
@@ -1815,7 +1843,7 @@
               the imported route. The map still shows the original track.</span
             >
           </div>
-          <div class="map-help">Click route to add a split</div>
+          <div class="map-help">Click route to add a checkpoint</div>
         </div>
         <div class="elevation-panel panel">
           <div class="panel-heading">

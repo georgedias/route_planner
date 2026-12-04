@@ -1,186 +1,166 @@
-# Endurance Route Planner
+# Endurance Route Planner (ERP)
 
-A Vue 3 + TypeScript endurance route planner organized as an npm-workspaces monorepo. The local planner remains standalone; the hosted architecture adds a NestJS REST API and PostgreSQL/PostGIS without creating a second route-calculation implementation.
+A Vue 3 and TypeScript application for planning endurance cycling routes, checkpoint schedules, riding speeds and stops. The npm-workspaces monorepo includes a NestJS API for integrations and optional PostgreSQL/PostGIS infrastructure. Route planning calculations remain in the frontend.
+
+## Current capabilities
+
+- GPX 1.1 and Garmin TCX route import, preserving original waypoint names and coordinates.
+- MapLibre GL maps with OpenStreetMap attribution, elevation profile and automatic route fitting.
+- Miles or kilometres, editable target distance independent of imported geometry, and distance mismatch warnings.
+- Overall or per-segment riding speeds, ride start date/time, time limits, arrival/departure schedules and stop durations.
+- Split, Rest Stop and Aid Station checkpoints, with a protected Finish checkpoint.
+- Browser persistence using IndexedDB with localStorage fallback.
+- GPX export with versioned planner metadata for round-trip restoration of checkpoint types, names, distances, speeds, durations and ride settings.
+- Import-only Ride with GPS OAuth integration and OpenStreetMap rest stop discovery through the API.
 
 ## Repository structure
 
 ```text
-endurance-route-planner/
-├── apps/
-│   ├── web/                 # Vue 3 + Vite application
-│   └── api/                 # NestJS REST API
-├── packages/
-│   └── shared/              # Shared route domain model and types
-├── docker-compose.yml       # Optional local PostGIS database
-├── package.json             # npm workspaces and root commands
-└── README.md
+apps/web/          Vue 3, Vite, Pinia and MapLibre frontend
+apps/api/          NestJS REST API
+packages/shared/   Shared route domain types
+scripts/           Windows local production scripts
+docker-compose.yml Optional PostgreSQL/PostGIS database
+package.json       Workspace commands
 ```
 
-## Requirements
+See [Frontend documentation](apps/web/README.md) and [API documentation](apps/api/README.md).
 
-- Node.js 20.19+ (or 22.12+)
-- npm 10+
-- Docker Desktop / Docker Engine only when running the optional API database
+## Requirements and installation
 
-## Install workspaces
+- Node.js 20.19+ or 22.12+ (use a supported Node.js release).
+- npm 10+.
+- Docker Desktop or Docker Engine only for the optional local database.
 
-Run once from the repository root:
+From the repository root:
 
-```bash
+```sh
 npm install
 ```
 
-## Run the local planner
+## Local mode
 
-```bash
+```sh
 npm run dev
 ```
 
-The default `VITE_APP_MODE=local` runs without accounts, a backend, or PostgreSQL. The active route is saved in this browser using IndexedDB (with localStorage as a compatibility fallback). GPX and TCX import are supported; GPX export includes checkpoint waypoints plus versioned planner metadata for round-trip restoration of the ride start date/time, target distance and units, time limit, overall/split speed mode, overall speed, clock format, and per-checkpoint speeds and stop durations. The local application does not require Docker. Local changes are automatically saved to the browser profile; reopening the app at the same origin restores the last active route, including checkpoints. Browser private sessions, cleared site data, or switching browser profiles/origins do not share that local database.
+Open `http://localhost:5173`. Local planning does not require accounts, an API, Docker or PostgreSQL. API-backed integrations require a running API even when the planner is in local mode. The active route is automatically saved in the current browser profile and origin. Private browsing, clearing site data or changing origins may prevent restoration; export GPX for portable backups.
 
-## Run the NestJS API foundation (optional)
+## Hosted development mode
 
-In a second terminal, from the repository root:
+Hosted mode runs the frontend and API separately. It is not yet a multi-user hosted route-storage service.
 
-```bash
-cp apps/api/.env.example apps/api/.env
-docker compose up -d postgres
+1. Copy `apps/api/.env.example` to `apps/api/.env` if no configuration exists. Do not overwrite existing credentials.
+2. For database-free operation, remove or leave `DATABASE_URL` empty. For database-backed operation, configure it and start PostgreSQL before the API.
+3. Set `WEB_ORIGIN=http://localhost:5173` in the API environment.
+4. Configure `apps/web/.env.hosted.local`:
+
+```dotenv
+VITE_APP_MODE=hosted
+VITE_API_BASE_URL=/api/v1
+```
+
+Start the API in one terminal:
+
+```sh
 npm run dev:api
 ```
 
-The health endpoint is `http://localhost:3000/api/v1/health`. Apply the initial schema after the database starts:
+Start the frontend in another:
 
-```bash
+```sh
+npm run dev:hosted
+```
+
+Open `http://localhost:5173` and check `http://localhost:3000/api/v1/health`. Vite proxies `/api/v1` to the local API (default port 3000).
+
+### Optional database
+
+```sh
+docker compose up -d postgres
 docker compose exec -T postgres psql -U planner -d endurance_route_planner < apps/api/database/migrations/001_initial_schema.sql
 ```
 
-The PostGIS extension is enabled automatically for a fresh Docker volume. The database is optional and is not used by local mode.
+The migration command uses shell input redirection (CMD or a POSIX shell). PostGIS is enabled for a fresh Docker volume. See the API README for configuration and limitations.
 
-### How to start Hosted Mode in Develpoment
+## Local production testing (Windows CMD)
 
-We need Docker running before starting the API.
+From the repository root, build both workspaces:
 
-#### Normal startup sequence are:
-
-**Terminal 1 — Database (Docker)**
-
-```bash
-docker start endurance-route-planner-postgres
+```cmd
+scripts\build-local-production.cmd
 ```
 
-**Terminal 2 — API**
+In separate terminals, start the API and frontend:
 
-```bash
-cd /d E:\route_planner
-npm run dev:api
+```cmd
+scripts\start-local-production-api.cmd
 ```
 
-**Terminal 3 — Frontend**
-
-```bash
-cd /d E:\route_planner
-npm run dev
+```cmd
+scripts\start-local-production-web.cmd
 ```
 
-## Application Settings (Vite and Database)
+Open `http://localhost:4173`. The build script selects hosted mode and embeds `http://localhost:3000/api/v1` in the frontend. The API startup script sets the production environment, port 3000, frontend CORS origin and OAuth return URL for local preview. The preview server is for local validation, not a public production web server. Database and OAuth configuration still come from the API environment.
 
-| Variable            | Correct location | Reason                             |
-| ------------------- | ---------------- | ---------------------------------- |
-| `VITE_APP_MODE`     | apps/web/.env.*  | Selects Local or Hosted Mode       |
-| `VITE_API_BASE_URL` | apps/web/.env.*  | Determines the API address         |
-| `PORT`              | apps/api/.env    | Controls the NestJS listening port |
-| `WEB_ORIGIN`        | apps/api/.env    | Controls allowed CORS origins      |
-| `DATABASE_URL`      | apps/api/.env    | Database connection information    |
-| `DATABASE_SSL`      | apps/api/.env    | Database SSL configuration         |
+## Checkpoint planning
 
-These variables control the application's runtime environment, not the user's preferences.
-Vite variables are embedded into the frontend at build/startup time.
+Use the sidebar Add Split, Rest Stop or Aid Station buttons to open a configuration dialog with the corresponding type and default name. The type is locked, the name is editable, and distance is initially blank. Clicking the route opens the dialog with a calculated distance and Split selected; the user may change the type to Rest Stop or Aid Station. Finish is not offered for new checkpoints. Off-route clicks do not create checkpoints.
 
-## Workspace commands (start, build, format)
+The dialog accepts a name, distance from route start, average speed for the preceding segment and stop duration. Split defaults to zero minutes; Rest Stop and Aid Station default to 15 minutes. Changing a map-created checkpoint type updates default names and durations without overwriting customized values. Distance and speed are preserved. Segment speeds apply in per-segment speed mode; stop duration is added after arrival.
 
-| Command                                | Purpose                                 |
-| -------------------------------------- | --------------------------------------- |
-| `npm run dev`                          | Start Vue/Vite local planner            |
-| `npm run dev:web`                      | Explicit start frontend (same as `dev`) |
-| `npm run dev:api`                      | Start NestJS in watch mode (API server) |
-| `npm run build:web`                    | Build Vue application (frontend)        |
-| `npm run build:api`                    | Build NestJS API                        |
-| `npm run build`                        | Build shared package, frontend and API  |
-| `npm run preview --workspace=apps/web` | Preview the Production frontend         |
-| `npm run typecheck`                    | Type-check frontend and API             |
-| `npm run format`                       | Format all workspace source and docs    |
-| `npm run format:check`                 | Check formatting                        |
+When a proposed checkpoint conflicts with the configured proximity threshold, the user can cancel, edit its location or replace the existing checkpoint. Replacement retains the existing ID and checkpoint count, cannot replace Finish, and is blocked when multiple conflicts exist. Route geometry is not changed. Validation errors are confined to the editor and clear when it closes. Discovered rest stops prepopulate the editor with their place information and approximate route distance.
 
-## Workspace commands (run)
+## Environment configuration
 
-### Local Mode
+| Variable | Location | Purpose |
+|---|---|---|
+| `VITE_APP_MODE` | Frontend `.env.*` | Local or hosted mode |
+| `VITE_API_BASE_URL` | Frontend `.env.*` | API base URL |
+| `PORT` | API environment | Listening port |
+| `WEB_ORIGIN` | API environment | Allowed frontend origins |
+| `DATABASE_URL` | API environment | Optional PostgreSQL connection |
+| `DATABASE_SSL` | API environment | Database TLS setting |
 
-| Command           | Purpose                                               |
-| ----------------- | ----------------------------------------------------- |
-| `npm run dev`     | Start Vue/Vite local planner                          |
-| `npm run dev:web` | Same as `dev` (loads apps\web\.env.development.local) |
+Vite values are embedded at build time; rebuild when changing production values. Use `.env.development.local` for default development and `.env.hosted.local` for hosted development. Never put API secrets in `VITE_*` variables or commit private environment files.
 
-Runs on:
+## Workspace commands
 
-http://localhost:5173
+| Command | Purpose |
+|---|---|
+| `npm run dev` / `npm run dev:web` | Start default frontend development |
+| `npm run dev:hosted` | Start hosted frontend development |
+| `npm run dev:api` | Start API in watch mode |
+| `npm run build:web` | Type-check and build frontend |
+| `npm run build:api` | Build API |
+| `npm run build` | Build frontend and API |
+| `npm run preview --workspace=apps/web` | Preview built frontend |
+| `npm run typecheck` | Type-check both workspaces |
+| `npm run format` | Format source and documentation |
+| `npm run format:check` | Check formatting |
 
-### Hosted Mode
+## Integrations
 
-Hosted Mode requires the API server and frontend to run separately.
+### Ride with GPS (import only)
 
-| Command              | Purpose                                           |
-| -------------------- | ------------------------------------------------- |
-| `npm run dev:hosted` | Start frontend (loads apps\web\.env.hosted.local) |
-| `npm run dev:api`    | Start NestJS in watch mode (API server)           |
-| `npm run build:web`  | Build Vue application                             |
-| `npm run build:api`  | Build NestJS API                                  |
-| `npm run build`      | Build shared package, frontend and API            |
+The NestJS API handles OAuth and read-only route listing/detail retrieval. The browser receives an encrypted HttpOnly session cookie; the OAuth token and client secret are not exposed to Vue code. No route upload, modification, deletion or synchronization is implemented. Imported routes remain in browser storage, not in the Ride with GPS account or hosted route storage.
 
-**Important:**
+Register an OAuth client with an exact callback URI and configure `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY` and `RWGPS_STATE_SECRET` on the API host. Generate two independent secrets using `openssl rand -base64 32`. Set exact allowed frontend origins and use HTTPS for deployment. Prefer same-site frontend and API domains for credentialed cookie requests. See the API README for additional details. Hosted OAuth acceptance testing remains pending.
 
-`VITE_APP_MODE` and `VITE_API_BASE_URL` are Vite environment variables. They must be configured before building the frontend so their values are included in the production build.
-These variables are configure in the `apps/web/.env.development.local` and `apps/web/.env.hosted.local` files.
+### Rest Stop Discovery
 
-## Architecture and compatibility
+Search the route corridor for convenience stores/supermarkets, fuel stations, cafés/restaurants, public toilets and drinking-water points at radii of 500 m, 1 km, 2 km or 5 km. Results are shown on the map and discovery panel. Adding a result does not alter the route geometry.
 
-- **Shared domain model:** `packages/shared/src/route.ts` defines route, checkpoint, speed and distance types. Frontend code imports it through `@endurance-route-planner/shared`.
-- **Shared calculations:** the Vue/Pinia route store remains the single calculation engine. The API persists the same domain values; it must not introduce a second distance or schedule calculator.
-- **Local mode:** browser IndexedDB persistence; no login, API or SQL database. GPX/TCX import and GPX export are available. GPX exports preserve checkpoint type, name, distance, stop duration and segment speed, plus planner settings (ride date/time, target distance, units, time limit, speed mode and overall speed) in versioned planner-specific extensions.
-- **Hosted mode:** Vue frontend + NestJS REST API + PostgreSQL/PostGIS. Authentication, account-owned route endpoints and production security controls are not implemented yet; do not expose the scaffold publicly.
-- **Ride with GPS:** not connected yet. The planned integration supports optional local companion authorization and per-user hosted OAuth.
-- **Canonical units:** route distances are stored in kilometres and speeds in kilometres/hour. Unit conversion happens at the UI boundary.
+The API uses configurable Overpass endpoints (`OVERPASS_API_URLS`, legacy `OVERPASS_API_URL`, and `OVERPASS_USER_AGENT`), bounded retries, a five-minute in-memory cache and a six-upstream-attempts-per-minute limit per process. Route coordinates are transmitted to the configured service. Distances are straight-line estimates, not road detours; mapped amenities and opening hours may be incomplete or outdated. Hosted integration validation remains pending.
 
-## Existing planner functionality retained
+## Architecture and deployment status
 
-- GPX 1.1 track and waypoint import, plus Garmin TCX course/trackpoint and CoursePoint import
-- Original imported waypoint names and coordinates preserved
-- Route geometry remains unchanged when target distance is edited
-- Kilometre/mile display, overall or per-segment speed planning
-- Checkpoint scheduling, weekday, arrival/departure, and stoppage-time estimates
-- Local browser persistence, GPX checkpoint round-trip export/import, map and elevation profile
+`packages/shared/src/route.ts` defines the shared domain model. The Vue/Pinia route store is the single planning calculation engine. Canonical distances and speeds are kilometres and kilometres/hour; conversion occurs at the UI boundary. The optional database foundation does not provide hosted account-owned route storage.
 
-## Hosted deployment notes
+Build the API container from the repository root with `docker build -f apps/api/Dockerfile .`. Configure `PORT`, `WEB_ORIGIN`, optional database variables and integration secrets in the hosting environment. Use HTTPS and appropriate operational security controls. ERP account authentication, authorization, hosted route persistence and production security are not complete; do not expose the scaffold as a production multi-tenant service.
 
-The NestJS container must be built from the repository root using `docker build -f apps/api/Dockerfile .`. Set `DATABASE_URL`, `DATABASE_SSL`, `WEB_ORIGIN`, and `PORT` in the hosting environment. The Ride with GPS integration has its own encrypted OAuth session cookie, but this does not implement Endurance Route Planner account authentication or hosted route persistence. Do not treat the broader API as a production multi-tenant route backend until those features, migrations, and operational backups are implemented.
+### Validation baseline — December 3, 2026
 
-## Ride with GPS import-only integration
+The checkpoint refinement passed all 25 user-reported local acceptance tests, including development and production hosted modes, checkpoint creation and replacement, validation cleanup, map fitting and the Austin demo. This is local validation, not certification of public deployment.
 
-Ride with GPS account connection is performed by the NestJS API, not by the browser. The browser receives only an encrypted, HttpOnly session cookie; the OAuth access token and client secret are never exposed to Vue code. The integration exposes read-only route listing and route-detail retrieval. It deliberately has no route create, update, delete, upload, or synchronization operations.
-
-### Ride with GPS developer setup
-
-1. Create an OAuth API client in your Ride with GPS developer settings. Configure its redirect URI to exactly match `RWGPS_REDIRECT_URI`.
-2. Configure the following variables on the secure API host (never in frontend `VITE_*` variables): `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY`, and `RWGPS_STATE_SECRET`.
-3. Generate two independent secrets with `openssl rand -base64 32`. Use one for `RWGPS_SESSION_ENCRYPTION_KEY` and one for `RWGPS_STATE_SECRET`.
-4. Set `WEB_ORIGIN` to the exact frontend origin(s), comma-separated if required. The OAuth return URL should be the frontend origin/root. Deploy the API behind HTTPS.
-5. For the deployed Local Mode frontend, set `VITE_API_BASE_URL` to the HTTPS API base, for example `https://api.example.com/api/v1`, then rebuild the frontend. For local development, `/api/v1` uses the Vite proxy and the local Nest API.
-
-The frontend and API should be on the same site (for example `app.example.com` and `api.example.com`) so the secure session cookie is available to credentialed API requests. Do not commit API secrets or production environment files.
-
-Imported track geometry and supported Ride with GPS points of interest are converted into the planner's route format. The active route is persisted by the existing Local Mode browser repository; it is not saved to the Ride with GPS account or to Hosted route storage.
-
-## Rest Stop Discovery (preview)
-
-The Route Planner includes an initial Rest Stop Discovery workflow backed by the NestJS API and OpenStreetMap's Overpass API. Search the imported route corridor for convenience stores/supermarkets, fuel stations, cafés/restaurants, public restrooms, and drinking-water points using a 500 m, 1 km, 2 km, or 5 km radius. Results are displayed on the map and in the discovery panel. Adding a result creates a Rest Stop checkpoint at its approximate position along the route; it does not change the route geometry.
-
-The API defaults to `https://overpass-api.de/api/interpreter`; set `OVERPASS_API_URL` and `OVERPASS_USER_AGENT` in `apps/api/.env` to override it. The API caches identical searches for five minutes and limits upstream queries to six per minute per running API instance. Route geometry is transmitted to the configured Overpass service. OpenStreetMap data may be incomplete or stale, and distances shown are straight-line estimates rather than road detours. This first milestone does not verify current business hours or guarantee that an amenity is available.
+Next milestones: hosted Ride with GPS OAuth validation, hosted Overpass validation, route rebuilding/optional rerouting validation, and Render deployment acceptance testing.

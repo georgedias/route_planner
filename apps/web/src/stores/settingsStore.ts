@@ -21,6 +21,7 @@ interface StoredSettings {
   duplicateCheckpointThresholdKm: number
 }
 
+// Load the application settings from local storage, falling back to defaults if unavailable or invalid.
 function loadSettings(): StoredSettings {
   if (typeof localStorage === 'undefined') return { ...DEFAULTS }
 
@@ -61,6 +62,9 @@ function loadSettings(): StoredSettings {
   }
 }
 
+// The application settings store manages user preferences for distance units,
+// speed modes, clock formats, and other related settings. It persists these
+// settings in local storage and provides reactive properties for use throughout the application. 
 export const useAppSettingsStore = defineStore('appSettings', () => {
   const initial = loadSettings()
 

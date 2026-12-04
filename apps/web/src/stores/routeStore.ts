@@ -5,6 +5,14 @@ import type { DistanceUnit, Position, RouteCheckpoint, RoutePlan } from '../type
 import { parseRouteFile } from '../services/routeFiles'
 import { KM_PER_MILE } from '../config/appConfig'
 import { useAppSettingsStore } from './settingsStore'
+
+/*
+  Pinia store for the active route and its checkpoints.
+  This is the single source of truth for the route state, including the geometry,
+  distance, speed, and time calculations. The store is reactive and can be used
+  in any component that needs to access or modify the route data.   
+*/
+
 // Illustrative southwest Austin loop; not road-routed or navigation-verified.
 const demoCoordinates: Position[] = [
   [-97.887, 30.191],

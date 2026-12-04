@@ -1,8 +1,6 @@
 <script setup lang="ts">
   import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-  // import maplibregl, { type Map as MlMap, type GeoJSONSource } from 'maplibre-gl'
   import * as maplibregl from 'maplibre-gl'
- // import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-csp-worker.js?url'
   import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
   import type { Map as MlMap, GeoJSONSource } from 'maplibre-gl'
   import { lineString, nearestPointOnLine } from '@turf/turf'
@@ -13,6 +11,9 @@
   import { LocalRouteRepository, type SavedLocalRoute } from './services/persistence/localRouteRepository'
   import { KM_PER_MILE } from './config/appConfig'
   import type { DistanceUnit, RouteCheckpoint, CheckpointType } from './types/route'
+
+  // The route store is the single source of truth for the current route and its checkpoints.
+  // It is persisted to local storage and restored on page load.   
 
   const store = useRouteStore()
   const settings = useAppSettingsStore()
@@ -78,7 +79,10 @@
   const printSheetName = ref(store.route.name)
   const selectedCheckpointIds = ref<string[]>([])
   const selectedPrintFields = ref<PrintField[]>(['distance', 'arrival', 'departure'])
+  
+  // The fields that can be included in the printed route sheet, along with their labels for display.
   type PrintField = 'distance' | 'arrival' | 'departure' | 'type' | 'name' | 'segmentSpeed' | 'segmentDistance' | 'weekday' | 'stop'
+  // The order of this array determines the order of the fields in the print sheet.
   const printFieldOptions: { key: PrintField; label: string }[] = [
     { key: 'distance', label: 'Acc Distance' },
     { key: 'arrival', label: 'Est Arrival' },
@@ -90,6 +94,7 @@
     { key: 'stop', label: 'Stop Time' },
   ]
 
+  // The setting is stored in km/h, but displayed in the configured default unit.
   const settingsSpeedDisplay = computed({
     get: () =>
       Number(
@@ -105,8 +110,6 @@
       }
     },
   })
-
-  // The setting is stored in km, but displayed in the configured default unit.
   const duplicateCheckpointThresholdDisplay = computed({
     get: () =>
       Number(
@@ -122,7 +125,6 @@
       }
     },
   })  
-
   const mapEl = ref<HTMLDivElement | null>(null)
   const fileInput = ref<HTMLInputElement | null>(null)
   const uploadingRoute = ref(false)
@@ -197,15 +199,21 @@
   const allCheckpointsSelected = computed(
     () => checkpointRows.value.length > 0 && selectedPrintCheckpoints.value.length === checkpointRows.value.length,
   )
+
+  // Select or deselect all checkpoints for printing, based on the provided checked state.
   function toggleAllCheckpoints(checked: boolean) {
     selectedCheckpointIds.value = checked ? checkpointRows.value.map((cp) => cp.id) : []
   }
+
+  // Open the route planner panel, hiding other panels.
   function openRoutePlanner() {
     settingsOpen.value = false
     helpOpen.value = false
     myRoutesOpen.value = false
     rideWithGpsOpen.value = false
   }
+
+  // Open the "My Routes" panel, hiding other panels and refreshing the list of saved routes.
   async function openMyRoutes() {
     settingsOpen.value = false
     helpOpen.value = false
@@ -213,6 +221,8 @@
     rideWithGpsOpen.value = false
     await refreshSavedRoutes()
   }
+
+  // Make a request to the Ride with GPS integration API, handling JSON parsing and error reporting.
   async function rwgpsRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     const response = await fetch(`${API_BASE_URL}/integrations/ridewithgps${path}`, {
       ...init,
@@ -226,6 +236,8 @@
     }
     return payload
   }
+
+  // Open the Ride with GPS integration panel, checking the connection status and loading saved routes if connected.
   async function openRideWithGps() {
     settingsOpen.value = false
     helpOpen.value = false
@@ -247,6 +259,8 @@
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to check Ride with GPS connection.'
     }
   }
+
+  // Start the Ride with GPS OAuth flow, redirecting the user to the authorization page.
   async function connectRideWithGps() {
     rwgpsLoading.value = true
     rwgpsError.value = ''
@@ -258,6 +272,8 @@
       rwgpsLoading.value = false
     }
   }
+
+  // Disconnect the user's Ride with GPS account, clearing any saved routes and resetting the connection state.
   async function disconnectRideWithGps() {
     rwgpsLoading.value = true
     try {
@@ -269,6 +285,8 @@
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to disconnect Ride with GPS.'
     } finally { rwgpsLoading.value = false }
   }
+
+  // Load the user's saved Ride with GPS routes, optionally specifying a page number for pagination.
   async function loadRideWithGpsRoutes(page = 1) {
     rwgpsLoading.value = true
     rwgpsError.value = ''
@@ -283,6 +301,8 @@
       if (rwgpsError.value.toLowerCase().includes('connect your ride')) rwgpsConnected.value = false
     } finally { rwgpsLoading.value = false }
   }
+
+  // Search for mapped places along the current route, filtering by the selected categories and search radius.
   async function searchRestStops() {
     poiError.value = ''
     poiNotice.value = ''
@@ -340,6 +360,8 @@
       poiLoading.value = false
     }
   }
+
+  // Clear the current place search results and any associated messages, refreshing the map to remove any displayed markers.
   function clearRestStopResults() {
     poiResults.value = []
     poiError.value = ''
@@ -351,12 +373,16 @@
   const creatingCheckpoint = ref(false)
   const creationTypeEditable = ref(false)
   const checkpointEditorError = ref('')
+  
+  // Default checkpoint names for each type, used when creating a new checkpoint without a specific place.
   function defaultCheckpointName(type: CheckpointType) {
     return type === 'split' ? 'Split' : type === 'rest' ? 'Rest Stop' : type === 'aid_station' ? 'Aid Station' : 'Finish'
   }
   const creationPlace = ref<RestStopCandidate | null>(null)
   const creationDistance = ref<number | string>('')
   const replacementCandidates = ref<RouteCheckpoint[]>([])
+
+  // Open the checkpoint editor for creating a new checkpoint of the given type, optionally at a specific distance or place.
   function requestCheckpoint(type: 'split' | 'rest' | 'aid_station', km?: number, place?: RestStopCandidate, allowTypeChange = false) {
     creatingCheckpoint.value = true
     creationTypeEditable.value = allowTypeChange
@@ -367,12 +393,18 @@
     editorOpen.value = true
     return true
   }
+  
+  // Dismiss any checkpoint creation warning and clear the draft and replacement candidates.
   function dismissCheckpointWarning() {
     checkpointWarning.value = ''
     replacementCandidates.value = []
     store.error = ''
   }
+
+  // Cancel the checkpoint creation process, dismissing any warnings and closing the editor.
   function cancelCreationWarning() { dismissCheckpointWarning(); closeEditor() }
+  
+  // Finalize the creation of the checkpoint, committing it to the store and optionally replacing an existing checkpoint by ID.
   function finishCreation(replaceId?: string) {
     const draft = checkpointDraft.value
     if (!draft) return
@@ -383,15 +415,24 @@
     closeEditor()
     refreshMap()
   }
+
+  // Add a discovered rest stop to the route at the specified place, using its distance along the route.
   function addDiscoveredRestStop(place: RestStopCandidate) {
     requestCheckpoint('rest', place.distanceAlongRouteKm, place)
   }
+
+  // Commit the pending rest stop to the route, clearing the pending state and adding it as a checkpoint.
   function commitDiscoveredRestStop(place: RestStopCandidate) { pendingRestStop.value = null; addDiscoveredRestStop(place) }
+
+  // Cancel the pending rest stop addition, clearing the pending state without adding it to the route.
   function cancelPendingRestStop() { pendingRestStop.value = null }
 
+  // Escape special characters in XML text content to ensure valid GPX output.
   function xmlEscape(value: string) {
     return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character] || character)
   }
+
+  // Import a Ride with GPS route by its ID, converting it to GPX format and adding it to the current route.
   async function importRideWithGpsRoute(routeId: number) {
     rwgpsImportingId.value = routeId
     rwgpsError.value = ''
@@ -423,6 +464,8 @@
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to import this Ride with GPS route.'
     } finally { rwgpsImportingId.value = null }
   }
+
+  // Refresh the list of saved routes from local storage, updating the loading and error states accordingly.
   async function refreshSavedRoutes() {
     savedRoutesLoading.value = true
     savedRoutesError.value = ''
@@ -434,6 +477,10 @@
       savedRoutesLoading.value = false
     }
   }
+
+  // Generate a unique route name by appending a numeric suffix to the base name,
+  // ensuring it does not conflict with existing saved route names.
+
   function nextAvailableRouteName(baseName: string) {
     const existingNames = new Set(savedLocalRoutes.value.map((entry) => entry.route.name.trim().toLocaleLowerCase()))
     let suffix = 1
@@ -445,6 +492,7 @@
     return candidate
   }
 
+  // Save the current route to the library, prompting for a name and handling conflicts with existing saved routes.  
   async function saveCurrentRouteToLibrary() {
     const name = savedRouteName.value.trim() || store.route.name.trim()
     if (!name) {
@@ -468,6 +516,7 @@
     }
   }
 
+  // Persist the current route to the library with the specified name, optionally replacing an existing saved route.
   async function persistCurrentRoute(name: string, existing?: SavedLocalRoute) {
     savingRoute.value = true
     try {
@@ -487,40 +536,48 @@
     }
   }
 
+  // Confirm overwriting an existing saved route with the current route, if a pending save is present.
   async function confirmOverwriteSavedRoute() {
     const pending = pendingSaveRoute.value
     if (!pending || savingRoute.value) return
     await persistCurrentRoute(pending.name, pending.existing)
   }
 
+  // Confirm saving the current route with a unique name, if a pending save is present.
   async function confirmSaveWithUniqueName() {
     const pending = pendingSaveRoute.value
     if (!pending || savingRoute.value) return
     await persistCurrentRoute(pending.uniqueName)
   }
 
+  // Cancel the pending save operation, clearing any pending state without saving the route.
   function cancelPendingSaveRoute() {
     if (savingRoute.value) return
     pendingSaveRoute.value = null
   }
 
+  // Open a saved route from the library, replacing the current route in the store and fitting it to the map.
   function openSavedRoute(entry: SavedLocalRoute) {
     store.route = JSON.parse(JSON.stringify(entry.route))
     store.setNotice(`Opened “${entry.route.name}” from My Routes.`)
     openRoutePlanner()
     void nextTick().then(() => fitRoute())
   }
+
+  // Begin the process of renaming a saved route, storing the entry and its current name in pending state.
   function renameSavedRoute(entry: SavedLocalRoute) {
     renameSavedRouteError.value = ''
     pendingRenameRoute.value = { entry, name: entry.route.name }
   }
 
+  // Cancel the renaming of a saved route, clearing any pending state without making changes.
   function cancelRenameSavedRoute() {
     if (renamingSavedRoute.value) return
     pendingRenameRoute.value = null
     renameSavedRouteError.value = ''
   }
 
+  // Confirm the renaming of a saved route, validating the new name and persisting it to the library if valid.
   async function confirmRenameSavedRoute() {
     const pending = pendingRenameRoute.value
     if (!pending || renamingSavedRoute.value) return
@@ -541,6 +598,8 @@
       renamingSavedRoute.value = false
     }
   }
+
+  // Duplicate a saved route, creating a new entry in the library with a unique name and ID.
   async function duplicateSavedRoute(entry: SavedLocalRoute) {
     try {
       await localRouteRepository.saveToLibrary({ ...entry.route, id: `copy-${Date.now()}`, name: `${entry.route.name} (Copy)` })
@@ -549,15 +608,19 @@
       savedRoutesError.value = error instanceof Error ? error.message : 'Unable to duplicate this route.'
     }
   }
+
+  // Begin the process of deleting a saved route, storing the entry in pending state for confirmation.
   function deleteSavedRoute(entry: SavedLocalRoute) {
     pendingDeleteRoute.value = entry
   }
 
+  // Cancel the deletion of a saved route, clearing any pending state without deleting the route.
   function cancelDeleteSavedRoute() {
     if (deletingSavedRoute.value) return
     pendingDeleteRoute.value = null
   }
 
+  // Confirm the deletion of a saved route, removing it from the library and refreshing the list of saved routes.
   async function confirmDeleteSavedRoute() {
     const entry = pendingDeleteRoute.value
     if (!entry || deletingSavedRoute.value) return
@@ -574,6 +637,7 @@
     }
   }
 
+  // Export a saved route to a GPX file, generating the GPX content and triggering a download in the browser.
   function exportSavedRoute(entry: SavedLocalRoute) {
     const route = entry.route
     const xml = makeGpx(route.name, route.coordinates, route.elevations, route.checkpoints, {
@@ -589,27 +653,36 @@
     anchor.click()
     URL.revokeObjectURL(url)
   }
+
+  // Open the settings panel, hiding other panels.
   function openSettings() {
     settingsOpen.value = true
     helpOpen.value = false
     myRoutesOpen.value = false
     rideWithGpsOpen.value = false
   }
+
+  // Open the help panel, hiding other panels.
   function openHelp() {
     settingsOpen.value = false
     helpOpen.value = true
     myRoutesOpen.value = false
     rideWithGpsOpen.value = false
   }
+
+  // Open the print setup panel, allowing the user to select checkpoints and fields for printing.
   function openPrintSetup() {
     printSetupOpen.value = true
   }
+
+  // Print the selected checkpoints and fields as a cheat sheet, closing the print setup panel and triggering the browser's print dialog.
   async function printCheckpointCheatSheet() {
     if (selectedPrintCheckpoints.value.length === 0 || selectedPrintFields.value.length === 0) return
     printSetupOpen.value = false
     await nextTick()
     window.print()
   }
+
   // Convert the elevation profile into a compact SVG path for the chart preview.
   const elevationPath = computed(() => {
     const vals = store.route.elevations.filter((v): v is number => v !== null)
@@ -624,6 +697,8 @@
       )
       .join(' ')
   })
+
+  // Compute the total elevation gain along the route by summing positive differences between consecutive elevation points.
   const elevationGain = computed(() => {
     let gain = 0
     for (let i = 1; i < store.route.elevations.length; i++) {
@@ -633,21 +708,29 @@
     }
     return Math.round(gain)
   })
+
+  // Compute the total elevation loss along the route by summing negative differences between consecutive elevation points.
   const sourceLabel = computed(() =>
     store.route.source === 'demo' ? 'DEMO ROUTE' : store.route.source.toUpperCase() + ' IMPORT',
   )
+
+  // Convert the route's time limit from minutes to hours for display, and allow setting it in hours while storing it in minutes.
   const timeLimitHours = computed({
     get: () => Number((store.route.timeLimitMinutes / 60).toFixed(2)),
     set: (v: number) => {
       store.route.timeLimitMinutes = Math.max(0.1, v) * 60
     },
   })
+
+  // Convert the route's target distance from kilometres to the user's selected distance unit for display, and allow setting it in that unit while storing it in kilometres.
   const targetDistanceDisplay = computed({
     get: () => Number(displayDistance(store.route.targetDistanceKm, 2)),
     set: (v: number) => {
       if (Number.isFinite(v)) store.setTargetDistanceKm(store.toKm(Math.max(0, v)))
     },
   })
+
+  // Convert the route's average speed from kilometres per hour to the user's selected speed unit for display, and allow setting it in that unit while storing it in kilometres per hour.
   const overallSpeedDisplay = computed({
     get: () =>
       store.route.speedMode === 'split'
@@ -657,12 +740,18 @@
       if (Number.isFinite(v) && v > 0) store.route.averageSpeedKmh = store.speedToKmh(v)
     },
   })
+
+  // Convert the computed riding and elapsed average speeds from kilometres per hour to the user's selected speed unit for display.
   const ridingSpeedDisplay = computed(() =>
     store.speedFromKmh(store.ridingAverageSpeedKmh).toFixed(1),
   )
+
+  // Convert the computed elapsed average speed from kilometres per hour to the user's selected speed unit for display.
   const elapsedSpeedDisplay = computed(() =>
     store.speedFromKmh(store.elapsedAverageSpeedKmh).toFixed(1),
   )
+
+  // Convert the draft checkpoint's distance from kilometres to the user's selected distance unit for display, and allow setting it in that unit while storing it in kilometres.
   const draftDistanceDisplay = computed({
     get: () =>
       checkpointDraft.value ? Number(displayDistance(checkpointDraft.value.distanceKm, 2)) : 0,
@@ -671,6 +760,8 @@
         checkpointDraft.value.distanceKm = store.toKm(Math.max(0, v))
     },
   })
+
+  // Convert the draft checkpoint's average speed from kilometres per hour to the user's selected speed unit for display, and allow setting it in that unit while storing it in kilometres per hour.
   const draftSpeedDisplay = computed({
     get: () =>
       checkpointDraft.value
@@ -685,6 +776,8 @@
         checkpointDraft.value.averageSpeedKmh = store.speedToKmh(Math.max(0.1, v))
     },
   })
+
+  // Convert the draft checkpoint's rest duration from minutes to hours for display, and allow setting it in hours while storing it in minutes.
   function typeLabel(type: CheckpointType) {
     return type === 'aid_station'
       ? 'Aid Station (A)'
@@ -694,6 +787,8 @@
           ? 'Finish'
           : 'Split'
   }
+
+  // Return the average speed for the leg ending at this checkpoint, converting from kilometres per hour to the user's selected speed unit for display.
   function segmentSpeedFor(cp: RouteCheckpoint) {
     const row = store.segmentRows.find((item) => item.checkpoint.id === cp.id)
     return row ? `${store.speedFromKmh(row.speedKmh).toFixed(1)} ${speedLabel.value}` : '—'
@@ -710,6 +805,7 @@
 
     return displayDistance(row.segmentDistanceKm, 1)
   }
+
   // MapLibre sources consume GeoJSON; the route/checkpoint model remains canonical.
   function routeGeoJson() {
     return {
@@ -718,6 +814,8 @@
       geometry: { type: 'LineString' as const, coordinates: store.route.coordinates.map((coordinate) => [...coordinate]) },
     }
   }
+
+  // Convert the route checkpoints into a GeoJSON feature collection for MapLibre.
   function checkpointGeoJson() {
     return {
       type: 'FeatureCollection' as const,
@@ -736,6 +834,8 @@
       })),
     }
   }
+
+  // Convert the discovered rest stop search results into a GeoJSON feature collection for MapLibre.
   function discoveryGeoJson() {
     return {
       type: 'FeatureCollection' as const,
@@ -746,6 +846,7 @@
       })),
     }
   }
+
   // Push current reactive route/checkpoint data into the existing MapLibre sources.
   function refreshMap() {
     if (!map || !mapReady.value) return
@@ -911,11 +1012,15 @@
     })
 
   }
+
+  // Open the native file picker for importing a GPX file, unless a route is currently being uploaded.
   function openFilePicker() {
     if (uploadingRoute.value) return
     // Keep the native picker activation directly inside the button's click gesture.
     fileInput.value?.click()
   }
+
+  // Import a selected GPX file, reading it into the route store and fitting the map to the new geometry.
   async function importSelected(e: Event) {
     const input = e.target as HTMLInputElement
     const file = input.files?.[0]
@@ -941,6 +1046,7 @@
       uploadingRoute.value = false
     }
   }
+
   // Fit both the route line and any off-line imported waypoint coordinates.
   let pendingRouteFit = false
   function fitRoute() {
@@ -966,6 +1072,7 @@
       fitRoute()
     },
   )
+
   // Export the original route geometry; planning target edits do not reshape it.
   function exportGpx() {
     const content = makeGpx(
@@ -995,6 +1102,8 @@
       `GPX export generated with ${store.route.checkpoints.length} checkpoints and planner settings.`,
     )
   }
+
+  // Open the checkpoint editor with the specified checkpoint's data, preparing for editing.
   function editCheckpoint(cp: RouteCheckpoint) {
     creatingCheckpoint.value = false
     checkpointEditorError.value = ''
@@ -1006,6 +1115,8 @@
     editorOpen.value = true
     store.error = ''
   }
+
+  // Close the checkpoint editor, clearing any draft or error state.
   function closeEditor() {
     editorOpen.value = false
     checkpointEditorError.value = ''
@@ -1014,6 +1125,7 @@
     creationPlace.value = null
     checkpointDraft.value = null
   }
+
   // Validate and persist the edited checkpoint, keeping Finish tied to target distance.
   function saveCheckpoint() {
     const draft = checkpointDraft.value
@@ -1054,6 +1166,8 @@
     store.setNotice(`${typeLabel(updated.type)} “${updated.name}” updated.`)
     closeEditor()
   }
+
+  // Handle changing the checkpoint type in the editor, adjusting name and rest duration defaults as appropriate.
   function onCheckpointTypeChange(type: CheckpointType) {
     if (!checkpointDraft.value) return
     if (creatingCheckpoint.value) {
@@ -1074,6 +1188,8 @@
     else if (type === 'rest' && checkpointDraft.value.restDurationMinutes === 0)
       checkpointDraft.value.restDurationMinutes = 15
   }
+
+  // Handle changing the distance unit in the settings, updating the store and triggering any necessary recalculations.
   function onUnitChange(unit: DistanceUnit) {
     store.setDistanceUnit(unit)
   }
@@ -1082,6 +1198,7 @@
     refreshMap,
     { deep: true },
   )
+  
   // Keep the MapLibre instance mounted while Settings is open. Once the route
   // workspace is visible again, recalculate its dimensions so the map renders
   // correctly instead of retaining the zero-sized hidden layout.

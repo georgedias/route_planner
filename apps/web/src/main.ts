@@ -7,6 +7,8 @@ import { useRouteStore } from './stores/routeStore'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import './style.css'
 
+// Bootstrap the application, restoring the active route from local storage if
+// applicable. This is the entry point for the web application. 
 async function bootstrapApplication() {
   const app = createApp(App)
   const pinia = createPinia()
@@ -31,6 +33,9 @@ async function bootstrapApplication() {
       // Snapshot the current Pinia state at call time, not a stale watcher value.
       void repository.saveActiveRoute(routeStore.route)
     }
+
+    // Debounce saves to avoid excessive writes during rapid edits. The final save
+    // will occur 200ms after the last change to the route.
     watch(
       () => routeStore.route,
       () => {

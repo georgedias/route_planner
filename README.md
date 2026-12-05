@@ -19,7 +19,7 @@ A Vue 3 and TypeScript application for planning endurance cycling routes, checkp
 apps/web/          Vue 3, Vite, Pinia and MapLibre frontend
 apps/api/          NestJS REST API
 packages/shared/   Shared route domain types
-scripts/           Windows local production scripts
+scripts/           Windows local production and automated test scripts
 docker-compose.yml Optional PostgreSQL/PostGIS database
 package.json       Workspace commands
 ```
@@ -139,13 +139,49 @@ Vite values are embedded at build time; rebuild when changing production values.
 | `npm run format` | Format source and documentation |
 | `npm run format:check` | Check formatting |
 
+## Automated testing
+
+Run commands from the repository root after `npm install`. Use Node.js 22.12+ (or a newer supported release) for the coverage filtering options. The automated Ride with GPS suites use controlled provider responses and do not require live OAuth credentials, a running ERP API or a database. The HTTP suite starts its own local test server.
+
+```sh
+npm test
+```
+
+| Command | Purpose |
+|---|---|
+| `npm test` | Run all automated regression tests |
+| `npm run test:backend` | Backend service and controller tests |
+| `npm run test:http` | HTTP integration tests |
+| `npm run test:frontend` | All frontend tests |
+| `npm run test:validation` | Frontend validation and GPX conversion tests |
+| `npm run test:workflow` | Frontend API client and import workflow tests |
+| `npm run test:integration` | Production GPX parser, Pinia store, persistence fallback and timeout integration |
+| `npm run test:coverage` | Combined production TypeScript coverage |
+| `npm run test:coverage:backend` | Backend-only coverage |
+| `npm run test:coverage:frontend` | Frontend-only coverage |
+| `npm run test:report` | Save combined coverage to `rwgps-workflow-test-results.txt` |
+| `npm run verify` | Type-check, run all tests and build both workspaces |
+
+Before accepting an implementation increment, run:
+
+```sh
+npm run verify
+npm run test:report
+```
+
+`verify` stops at the first unsuccessful step. `test:report` overwrites the report file in the repository root; inspect it for failures and coverage results. Coverage commands exclude test infrastructure and report executed production TypeScript modules, not the entire Vue application or exact original TypeScript source-line coverage.
+
+The Phase III-C.2 baseline passed 135 automated tests (37 backend, 25 HTTP, 43 frontend validation and 30 frontend workflow), with no failures or skips. Phase III-C.3 adds eight integration tests (143 expected total, pending local acceptance). Run `npm install` to install the new test-only jsdom dependency and update the lockfile, then `npm run test:integration`. The timeout test intentionally waits approximately 20 seconds. The persistence test covers localStorage fallback, not IndexedDB or browser reload wiring. Public deployment validation remains outstanding.
+
 ## Integrations
 
 ### Ride with GPS (import only)
 
 The NestJS API handles OAuth and read-only route listing/detail retrieval. The browser receives an encrypted HttpOnly session cookie; the OAuth token and client secret are not exposed to Vue code. No route upload, modification, deletion or synchronization is implemented. Imported routes remain in browser storage, not in the Ride with GPS account or hosted route storage.
 
-Register an OAuth client with an exact callback URI and configure `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY` and `RWGPS_STATE_SECRET` on the API host. Generate two independent secrets using `openssl rand -base64 32`. Set exact allowed frontend origins and use HTTPS for deployment. Prefer same-site frontend and API domains for credentialed cookie requests. See the API README for additional details. Hosted OAuth acceptance testing remains pending.
+The route library combines account and pinned routes, deduplicates by route ID, and supports source and visibility filters, name search and pagination. Direct import accepts a standard HTTPS Ride with GPS route URL or numeric ID, including accessible routes discovered through Explore without pinning first. Members-only routes require provider authorization. Partial retrieval warnings indicate potentially incomplete results. The user verified 23 routes (4 account, 19 pinned; 15 public, 8 Members) after the RWGPS-013 correction. Subsequent frontend functional acceptance confirmed route library and import behavior.
+
+Register an OAuth client with an exact callback URI and configure `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY` and `RWGPS_STATE_SECRET` on the API host. Generate two independent secrets using `openssl rand -base64 32`. Set exact allowed frontend origins and use HTTPS for deployment. Prefer same-site frontend and API domains for credentialed cookie requests. See the API README for additional details. Local development and production hosted OAuth workflows passed user testing. Automated OAuth security and frontend workflow tests have passed; public HTTPS deployment remains pending.
 
 ### Rest Stop Discovery
 
@@ -163,4 +199,8 @@ Build the API container from the repository root with `docker build -f apps/api/
 
 The checkpoint refinement passed all 25 user-reported local acceptance tests, including development and production hosted modes, checkpoint creation and replacement, validation cleanup, map fitting and the Austin demo. This is local validation, not certification of public deployment.
 
-Next milestones: hosted Ride with GPS OAuth validation, hosted Overpass validation, route rebuilding/optional rerouting validation, and Render deployment acceptance testing.
+Next milestones: production route-store integration tests, final security and coverage review, remaining regression checks, hosted Overpass validation, route rebuilding/optional rerouting validation, and Render deployment acceptance testing.
+
+## Active route persistence (Phase III-D.2c.1a)
+
+Both local and hosted modes restore the browser working route before mounting and autosave changes independently of My Routes. Use Load Demo route in the planner footer to replace the working route after confirmation. Storage is scoped to browser profile and origin; it is not hosted account storage. Export important work before clearing browser data. IndexedDB is primary; a best-effort synchronous recovery snapshot is used during saves. Very large routes may exceed localStorage quota; allow time for IndexedDB commits before closing. Concurrent tabs are not coordinated. Run `npm run test:persistence` (14 tests), `npm run verify` (157 expected tests), and `npm run test:report`. Browser refresh, actual IndexedDB and hosted runtime acceptance remain manual verification tasks.

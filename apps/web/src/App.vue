@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+  import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import * as maplibregl from 'maplibre-gl'
   import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
   import type { Map as MlMap, GeoJSONSource } from 'maplibre-gl'
@@ -7,6 +7,9 @@
   import { useRouteStore } from './stores/routeStore'
   import { useAppSettingsStore } from './stores/settingsStore'
   import { API_BASE_URL, APPLICATION_MODE } from './config/runtimeMode'
+  import { parseRwgpsRouteId } from './services/rideWithGps'
+  import { createRwgpsClient } from './services/rideWithGpsClient'
+  import { createRwgpsImporter } from './services/rideWithGpsImport'
   import { makeGpx } from './services/routeFiles'
   import { LocalRouteRepository, type SavedLocalRoute } from './services/persistence/localRouteRepository'
   import { KM_PER_MILE } from './config/appConfig'
@@ -17,6 +20,28 @@
 
   const store = useRouteStore()
   const settings = useAppSettingsStore()
+  const demoRouteSnapshot = inject<string>('erp-demo-route')
+  const demoWarningOpen = ref(false)
+  const demoWarningCancel = ref<HTMLButtonElement | null>(null)
+  const demoTrigger = ref<HTMLButtonElement | null>(null)
+  function loadDemoRoute() {
+    if (!demoRouteSnapshot) return
+    demoWarningOpen.value = true
+    void nextTick().then(() => demoWarningCancel.value?.focus())
+  }
+  function cancelDemoRoute() {
+    demoWarningOpen.value = false
+    void nextTick().then(() => demoTrigger.value?.focus())
+  }
+  function confirmDemoRoute() {
+    if (!demoWarningOpen.value || !demoRouteSnapshot) return
+    cancelDemoRoute()
+    store.route = JSON.parse(demoRouteSnapshot) as typeof store.route
+    store.error = ''
+    store.setNotice('Demo route loaded.')
+    openRoutePlanner()
+    void nextTick().then(() => fitRoute())
+  }
   const settingsOpen = ref(false)
   const helpOpen = ref(false)
   const myRoutesOpen = ref(false)
@@ -27,9 +52,22 @@
   const rwgpsError = ref('')
   const rwgpsNotice = ref('')
   const rwgpsSearch = ref('')
+  const rwgpsSource = ref('all')
+  const rwgpsVisibility = ref('all')
+  const rwgpsVisibilityOptions = ref<string[]>([])
+  const rwgpsCount = ref(0)
+  const rwgpsWarnings = ref<string[]>([])
+  const rwgpsDirect = ref('')
+  function rwgpsVisibilityLabel(value?: string) {
+    return ({public:'Public',members_only:'Members',managers_only:'Managers',private:'Private',followers_only:'Followers',mutual_followers_only:'Mutual followers'} as Record<string,string>)[value || ''] || value || 'Unknown'
+  }
+  function importRwgpsDirect() {
+    try { void importRideWithGpsRoute(parseRwgpsRouteId(rwgpsDirect.value)) }
+    catch (error) { rwgpsError.value = error instanceof Error ? error.message : 'Invalid route ID.' }
+  }
   const rwgpsPage = ref(1)
   const rwgpsPageCount = ref(1)
-  const rwgpsRoutes = ref<Array<{ id: number; name: string; distance?: number; elevation_gain?: number; updated_at?: string }>>([])
+  const rwgpsRoutes = ref<Array<{ id: number; name: string; distance?: number; elevation_gain?: number; updated_at?: string; visibility?: string; sources?: string[] }>>([])
   type RestStopCategory = 'convenience' | 'fuel' | 'food' | 'restrooms' | 'water'
   interface RestStopCandidate {
     id: string
@@ -223,19 +261,16 @@
   }
 
   // Make a request to the Ride with GPS integration API, handling JSON parsing and error reporting.
-  async function rwgpsRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const response = await fetch(`${API_BASE_URL}/integrations/ridewithgps${path}`, {
-      ...init,
-      credentials: 'include',
-      headers: { accept: 'application/json', ...(init.headers || {}) },
-    })
-    const payload = await response.json().catch(() => ({})) as T & { message?: string | string[] }
-    if (!response.ok) {
-      const message = Array.isArray(payload.message) ? payload.message.join(', ') : payload.message
-      throw new Error(message || `Ride with GPS request failed (${response.status}).`)
-    }
-    return payload
-  }
+  const rwgpsRequest = createRwgpsClient(API_BASE_URL, () => {
+    rwgpsConnected.value = false
+    rwgpsRoutes.value = []
+    rwgpsNotice.value = ''
+    rwgpsCount.value = 0
+    rwgpsWarnings.value = []
+    rwgpsVisibilityOptions.value = []
+    rwgpsPage.value = 1
+    rwgpsPageCount.value = 1
+  })
 
   // Open the Ride with GPS integration panel, checking the connection status and loading saved routes if connected.
   async function openRideWithGps() {
@@ -255,6 +290,7 @@
       const status = await rwgpsRequest<{ connected: boolean }>('/status')
       rwgpsConnected.value = status.connected
       if (status.connected) await loadRideWithGpsRoutes(1)
+      else { rwgpsRoutes.value = []; rwgpsNotice.value = '' }
     } catch (error) {
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to check Ride with GPS connection.'
     }
@@ -277,10 +313,11 @@
   async function disconnectRideWithGps() {
     rwgpsLoading.value = true
     try {
-      await rwgpsRequest<{ connected: boolean }>('/disconnect', { method: 'POST', headers: { 'x-erp-request': '1' } })
+      rwgpsError.value = ''; rwgpsNotice.value = ''
+      const result = await rwgpsRequest<{ connected: boolean; revoked: boolean }>('/disconnect', { method: 'POST', headers: { 'x-erp-request': '1' } })
       rwgpsConnected.value = false
       rwgpsRoutes.value = []
-      rwgpsNotice.value = 'Ride with GPS account disconnected.'
+      rwgpsNotice.value = result.revoked ? 'Ride with GPS account disconnected.' : 'Local session cleared. Provider token revocation was not confirmed.'
     } catch (error) {
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to disconnect Ride with GPS.'
     } finally { rwgpsLoading.value = false }
@@ -288,15 +325,21 @@
 
   // Load the user's saved Ride with GPS routes, optionally specifying a page number for pagination.
   async function loadRideWithGpsRoutes(page = 1) {
+    rwgpsCount.value = 0
+    rwgpsWarnings.value = []
     rwgpsLoading.value = true
     rwgpsError.value = ''
     try {
-      const query = new URLSearchParams({ page: String(page), search: rwgpsSearch.value.trim() })
-      const result = await rwgpsRequest<{ routes: typeof rwgpsRoutes.value; meta?: { pagination?: { page_count?: number } } }>(`/routes?${query}`)
+      const query = new URLSearchParams({ page: String(page), search: rwgpsSearch.value.trim(), source: rwgpsSource.value, visibility: rwgpsVisibility.value })
+      const result = await rwgpsRequest<{ routes: typeof rwgpsRoutes.value; meta?: { pagination?: { page_count?: number; record_count?: number }; warnings?: string[]; visibility_options?: string[] } }>(`/routes?${query}`)
       rwgpsRoutes.value = result.routes || []
+      rwgpsCount.value = result.meta?.pagination?.record_count ?? rwgpsRoutes.value.length
+      rwgpsWarnings.value = result.meta?.warnings || []
+      rwgpsVisibilityOptions.value = result.meta?.visibility_options || []
       rwgpsPage.value = page
       rwgpsPageCount.value = Math.max(1, result.meta?.pagination?.page_count || 1)
     } catch (error) {
+      rwgpsRoutes.value = []; rwgpsNotice.value = ''
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to load your Ride with GPS routes.'
       if (rwgpsError.value.toLowerCase().includes('connect your ride')) rwgpsConnected.value = false
     } finally { rwgpsLoading.value = false }
@@ -427,43 +470,23 @@
   // Cancel the pending rest stop addition, clearing the pending state without adding it to the route.
   function cancelPendingRestStop() { pendingRestStop.value = null }
 
-  // Escape special characters in XML text content to ensure valid GPX output.
-  function xmlEscape(value: string) {
-    return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character] || character)
-  }
-
   // Import a Ride with GPS route by its ID, converting it to GPX format and adding it to the current route.
-  async function importRideWithGpsRoute(routeId: number) {
-    rwgpsImportingId.value = routeId
-    rwgpsError.value = ''
-    try {
-      const route = await rwgpsRequest<Record<string, unknown>>(`/routes/${routeId}`)
-      const track = Array.isArray(route.track_points) ? route.track_points as Array<Record<string, unknown>> : []
-      const coordinates = track.filter((point) => Number.isFinite(Number(point.x)) && Number.isFinite(Number(point.y)) && Math.abs(Number(point.x)) <= 180 && Math.abs(Number(point.y)) <= 90)
-      if (coordinates.length < 2) throw new Error('This Ride with GPS route does not contain enough usable track points.')
-      const waypoints = (Array.isArray(route.points_of_interest) ? route.points_of_interest as Array<Record<string, unknown>> : []).filter((point) => !['start', 'finish', 'segment_start', 'segment_end'].includes(String(point.type || '').toLowerCase()))
-      const trackXml = coordinates.map((point) => `<trkpt lat="${Number(point.y)}" lon="${Number(point.x)}">${point.e !== null && point.e !== undefined && Number.isFinite(Number(point.e)) ? `<ele>${Number(point.e)}</ele>` : ''}</trkpt>`).join('')
-      const waypointXml = waypoints.map((point) => {
-        const x = Number(point.lng ?? point.longitude ?? point.x)
-        const y = Number(point.lat ?? point.latitude ?? point.y)
-        if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 180 || Math.abs(y) > 90) return ''
-        const name = String(point.name ?? point.title ?? 'Ride with GPS point of interest')
-        const pointType = String(point.type_name ?? point.type ?? '')
-        return `<wpt lat="${y}" lon="${x}"><name>${xmlEscape(name)}</name><type>${xmlEscape(pointType)}</type></wpt>`
-      }).join('')
-      const gpx = `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="Endurance Route Planner"><metadata><name>${xmlEscape(String(route.name || 'Ride with GPS route'))}</name></metadata>${waypointXml}<trk><name>${xmlEscape(String(route.name || 'Ride with GPS route'))}</name><trkseg>${trackXml}</trkseg></trk></gpx>`
-      const file = new File([gpx], `${String(route.name || 'ride-with-gps-route').replace(/[\/:*?"<>|]/g, '-')}.gpx`, { type: 'application/gpx+xml' })
-      await store.importFile(file)
+  const importRideWithGpsRoute = createRwgpsImporter({
+    fetchRoute: id => rwgpsRequest(`/routes/${id}`),
+    setLoading: id => { rwgpsImportingId.value = id },
+    setError: message => { rwgpsError.value = message },
+    importGpx: async (gpx, filename) => {
+      await store.importFile(new File([gpx], filename, { type: 'application/gpx+xml' }))
       if (store.error) throw new Error(store.error)
+    },
+    onSuccess: async () => {
       store.route.source = 'ridewithgps'
       store.setNotice(`Imported “${store.route.name}” from Ride with GPS. The route is now stored in this browser.`)
       rideWithGpsOpen.value = false
       await nextTick()
       fitRoute()
-    } catch (error) {
-      rwgpsError.value = error instanceof Error ? error.message : 'Unable to import this Ride with GPS route.'
-    } finally { rwgpsImportingId.value = null }
-  }
+    },
+  })
 
   // Refresh the list of saved routes from local storage, updating the loading and error states accordingly.
   async function refreshSavedRoutes() {
@@ -1221,6 +1244,24 @@
 
 <template>
   <div class="app-shell">
+    <div v-if="demoWarningOpen" class="modal-backdrop" @click.self="cancelDemoRoute" @keydown.esc.stop="cancelDemoRoute" tabindex="-1">
+      <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="demo-warning-title" aria-describedby="demo-warning-note">
+        <div class="modal-heading">
+          <div><span class="section-label">ROUTE PLANNER</span><h2 id="demo-warning-title">Load Demo Route?</h2><p>This will replace your current active route.</p></div>
+          <button class="modal-close" aria-label="Close Demo route warning" @click="cancelDemoRoute">×</button>
+        </div>
+        <div class="confirmation-details">
+          <p><strong>Current route:</strong> {{ store.route.name }}</p>
+          <p><strong>Distance:</strong> {{ displayDistance(store.route.distanceKm, 2) }} {{ unitLabel }}</p>
+          <p><strong>Checkpoints:</strong> {{ store.route.checkpoints.length }}</p>
+        </div>
+        <p id="demo-warning-note" class="confirmation-note">Unsaved changes to the active route will be replaced. Save important work to My Routes or export GPX first. Existing saved routes and application settings will not be deleted.</p>
+        <div class="modal-actions">
+          <button ref="demoWarningCancel" class="secondary-btn" @click="cancelDemoRoute">Cancel</button>
+          <button class="danger-btn" @click="confirmDemoRoute">Load Demo Route</button>
+        </div>
+      </section>
+    </div>
     <div v-if="checkpointWarning" class="modal-backdrop" @click.self="dismissCheckpointWarning" @keydown.esc="dismissCheckpointWarning" tabindex="-1">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="checkpoint-warning-title">
         <div class="modal-heading"><h2 id="checkpoint-warning-title">Checkpoint warning</h2><button class="modal-close" aria-label="Close warning" @click="dismissCheckpointWarning">×</button></div>
@@ -1475,14 +1516,21 @@
             <h2>Your Ride with GPS routes</h2>
             <div class="rwgps-toolbar-actions"><button class="secondary-btn" :disabled="rwgpsLoading" @click="loadRideWithGpsRoutes(rwgpsPage)">↻ Refresh</button><button class="danger-btn" :disabled="rwgpsLoading" @click="disconnectRideWithGps">Disconnect</button></div>
           </div>
+          <div class="rwgps-search">
+            <label>Source <select v-model="rwgpsSource" :disabled="rwgpsLoading" @change="rwgpsVisibility = 'all'; loadRideWithGpsRoutes(1)"><option value="all">All routes</option><option value="account">Account</option><option value="pinned">Pinned</option></select></label>
+            <label>Visibility <select v-model="rwgpsVisibility" :disabled="rwgpsLoading" @change="loadRideWithGpsRoutes(1)"><option value="all">All accessible</option><option v-for="v in rwgpsVisibilityOptions" :key="v" :value="v">{{ rwgpsVisibilityLabel(v) }}</option></select></label>
+          </div>
+          <form class="rwgps-search" @submit.prevent="importRwgpsDirect"><input v-model="rwgpsDirect" placeholder="Ride with GPS route URL or ID" aria-label="Ride with GPS route URL or ID"/><button class="secondary-btn" type="submit" :disabled="rwgpsLoading || rwgpsImportingId !== null">Import</button></form>
+          <p v-for="warning in rwgpsWarnings" :key="warning" class="saved-routes-error" role="alert">{{ warning }}</p>
+          <p v-if="!rwgpsLoading">{{ rwgpsCount }} matching routes{{ rwgpsWarnings.length ? ' (possibly incomplete)' : '' }}</p>
           <form class="rwgps-search" @submit.prevent="loadRideWithGpsRoutes(1)"><input v-model="rwgpsSearch" type="search" placeholder="Search your routes by name" /><button class="secondary-btn" type="submit" :disabled="rwgpsLoading">Search</button></form>
           <p v-if="rwgpsLoading" class="saved-routes-empty">Loading Ride with GPS routes…</p>
           <div v-else-if="rwgpsRoutes.length === 0" class="saved-routes-empty"><strong>No routes found</strong><span>Try another search or refresh your route list.</span></div>
           <div v-else class="saved-route-list">
             <article v-for="route in rwgpsRoutes" :key="route.id" class="saved-route-card">
-              <div class="saved-route-info"><h3>{{ route.name }}</h3><p>{{ route.distance ? `${(route.distance / 1000).toFixed(1)} km` : 'Distance unavailable' }}<span v-if="route.elevation_gain"> · {{ Math.round(route.elevation_gain) }} m elevation gain</span></p><small>Ride with GPS route #{{ route.id }}</small></div>
+              <div class="saved-route-info"><h3>{{ route.name }}</h3><p>{{ route.distance ? `${(route.distance / 1000).toFixed(1)} km` : 'Distance unavailable' }}<span v-if="route.elevation_gain"> · {{ Math.round(route.elevation_gain) }} m elevation gain</span></p><small>Ride with GPS route #{{ route.id }} · {{ rwgpsVisibilityLabel(route.visibility) }} · {{ route.sources?.join(" / ") }}</small></div>
               <span class="saved-route-source">RWGPS</span>
-              <div class="saved-route-actions"><button class="primary-btn" :disabled="rwgpsImportingId !== null" @click="importRideWithGpsRoute(route.id)">{{ rwgpsImportingId === route.id ? 'Importing…' : 'Import into Route Planner' }}</button></div>
+              <div class="saved-route-actions"><button class="primary-btn" :disabled="rwgpsLoading || rwgpsImportingId !== null" @click="importRideWithGpsRoute(route.id)">{{ rwgpsImportingId === route.id ? 'Importing…' : 'Import into Route Planner' }}</button></div>
             </article>
           </div>
           <div class="rwgps-pagination"><button class="secondary-btn" :disabled="rwgpsPage <= 1 || rwgpsLoading" @click="loadRideWithGpsRoutes(rwgpsPage - 1)">Previous</button><span>Page {{ rwgpsPage }} of {{ rwgpsPageCount }}</span><button class="secondary-btn" :disabled="rwgpsPage >= rwgpsPageCount || rwgpsLoading" @click="loadRideWithGpsRoutes(rwgpsPage + 1)">Next</button></div>
@@ -1491,7 +1539,7 @@
       </section>
     </main>
     <main v-if="helpOpen" class="help-page">
-      <section class="help-hero panel">
+      <section id="help-home" class="help-hero panel">
         <span class="section-label">ENDURANCE ROUTE PLANNER</span>
         <h1>Help &amp; User Guide</h1>
         <p>
@@ -1505,6 +1553,7 @@
           <a href="#help-checkpoints">Checkpoints</a>
           <a href="#help-speed-timing">Speed &amp; timing</a>
           <a href="#help-files">GPX / TCX files</a>
+          <a href="#help-rwgps">Ride with GPS</a>
           <a href="#help-discovery">Rest Stop Discovery</a>
           <a href="#help-printing">Cheat sheet</a>
           <a href="#help-settings">Settings</a>
@@ -1562,6 +1611,7 @@
             <li>Choose an overall average speed or plan a different speed for each segment.</li>
             <li>Add or edit checkpoints, then review the estimated schedule and route summary.</li>
           </ol>
+          <a href="#help-home">Top</a>
         </section>
 
         <section id="help-route-planning" class="help-section panel">
@@ -1573,6 +1623,7 @@
             <li><strong>Elevation profile</strong> displays available elevation data and estimated total elevation gain. Some files do not contain elevation data.</li>
             <li><strong>Route summary</strong> shows route distance, elevation gain, riding time, stop time, elapsed time, and whether the plan meets its configured limits.</li>
           </ul>
+          <a href="#help-home">Top</a>
         </section>
 
         <section id="help-checkpoints" class="help-section panel">
@@ -1604,6 +1655,7 @@
             type, distance, segment speed, and stop duration where applicable. The Finish distance
             follows the target distance. Checkpoint rows are ordered by their distance along the plan.
           </p>
+          <a href="#help-home">Top</a>
         </section>
 
         <section id="help-speed-timing" class="help-section panel">
@@ -1615,6 +1667,7 @@
             <li>Estimated arrival and departure times use the ride start date/time, segment speeds, and planned checkpoint stops. Finish has an arrival time only.</li>
             <li>Choose a 12-hour or 24-hour clock display. Route distance and speed values are displayed using the selected miles or kilometres setting.</li>
           </ul>
+          <a href="#help-home">Top</a>
         </section>
 
         <section id="help-files" class="help-section panel">
@@ -1625,10 +1678,42 @@
             <li>Imported route geometry is preserved when you change the target distance; the application does not automatically reroute the track.</li>
           </ul>
           <p>For best results, use a route file that contains track points and, when available, elevation data.</p>
+          <a href="#help-home">Top</a>
+        </section>
+
+        <section id="help-rwgps" class="help-section panel">
+          <h2>6. Ride with GPS — route library and direct import</h2>
+          <p>Connect your Ride with GPS account to import routes into ERP. This requires a running, configured integration API. Your Ride with GPS password is entered only on the provider’s sign-in page.</p>
+          <h3>Connect and browse your library</h3>
+          <ol>
+            <li>Open Ride with GPS from the application navigation and select Connect to Ride with GPS.</li>
+            <li>Sign in and authorize access when prompted. You will return to ERP.</li>
+            <li>Choose a Source: All routes combines Account and Pinned routes without duplicates; Account lists routes returned by the account endpoint; Pinned lists routes in your pinned collection.</li>
+            <li>Choose Visibility: All accessible or one of the available classifications, such as Public or Members. Members routes require appropriate provider permissions.</li>
+            <li>Enter a route name in the search field and submit the search. Review the matching route count, source and visibility labels. Use the page controls if more results are available.</li>
+            <li>Select Import for the desired route.</li>
+          </ol>
+          <h3>Import a route from Explore using its URL or ID</h3>
+          <ol>
+            <li>Open Explore on the Ride with GPS website and find a route you want to ride.</li>
+            <li>Open the route detail page and copy its standard HTTPS route URL (for example, https://ridewithgps.com/routes/123456), or copy the numeric route ID.</li>
+            <li>Return to the connected Ride with GPS panel in ERP. Paste the URL or ID into the direct import field and select Import. You do not need to pin the route first.</li>
+            <li>Review the imported track, distance, elevation and named waypoints. Adjust checkpoints and pacing as needed.</li>
+          </ol>
+          <p>Direct import accepts standard Ride with GPS route URLs or positive numeric route IDs. Short links, activity URLs and privacy-code-based access are not supported. The provider must authorize access to the route; a URL does not bypass membership or privacy restrictions.</p>
+          <h3>Storage, disconnection and troubleshooting</h3>
+          <ul>
+            <li>Imported routes are stored in this browser, not uploaded to Ride with GPS or a hosted ERP account. Save important plans in My Routes or export GPX before replacing the active route.</li>
+            <li>Disconnect clears the ERP integration session without deleting the imported route. Reconnect if authorization expires or is revoked.</li>
+            <li>If the library is marked possibly incomplete, review the warning and retry later. Clear the search and select All routes and All accessible to broaden the results.</li>
+            <li>If a route cannot be imported, check its URL or ID and your access permissions. A route must contain usable track geometry.</li>
+            <li>ERP is import-only: it does not upload, edit, delete or synchronize routes back to Ride with GPS.</li>
+          </ul>
+          <a href="#help-home">Top</a>
         </section>
 
         <section id="help-discovery" class="help-section panel">
-          <h2>6. Rest Stop Discovery</h2>
+          <h2>7. Rest Stop Discovery</h2>
           <p>With the API available, search along the route for convenience stores and supermarkets, fuel stations, cafés and restaurants, public toilets, and drinking-water points.</p>
           <ol>
             <li>Select the desired categories and search radius (500 m, 1 km, 2 km, or 5 km).</li>
@@ -1637,10 +1722,11 @@
             <li>If a proximity warning appears, use the same cancellation, location editing, or replacement options described above.</li>
           </ol>
           <p>Discovery does not reroute the track. Route coordinates are sent to the configured Overpass service. OpenStreetMap data may be incomplete or outdated; distances from the route are straight-line estimates, not road detours. Verify access, opening hours, and supplies independently.</p>
+          <a href="#help-home">Top</a>
         </section>
 
         <section id="help-printing" class="help-section panel">
-          <h2>7. Checkpoint cheat sheet</h2>
+          <h2>8. Checkpoint cheat sheet</h2>
           <ol>
             <li>Select <strong>Print checkpoints</strong> above the Checkpoint Details table.</li>
             <li>All checkpoints are selected initially. Use the individual checkboxes or Select all checkpoints to choose what to print.</li>
@@ -1650,10 +1736,11 @@
             <li>Select Print and use your browser's print dialog. The layout is designed for US Letter paper; check the print preview and scaling before printing.</li>
           </ol>
           <p>Printed distances and times follow the current route's unit and clock settings.</p>
+          <a href="#help-home">Top</a>
         </section>
 
         <section id="help-settings" class="help-section panel">
-          <h2>8. Application settings</h2>
+          <h2>9. Application settings</h2>
           <p>
             Settings control defaults used when creating or importing routes without overwriting the current route’s planning values. The checkpoint proximity threshold applies to new checkpoint creation.
           </p>
@@ -1665,18 +1752,20 @@
             <li>Checkpoint proximity threshold: controls how close a proposed checkpoint can be to an existing checkpoint before a warning appears.</li>
           </ul>
           <p>Use Restore defaults to return application preferences to their original values.</p>
+          <a href="#help-home">Top</a>
         </section>
 
         <section id="help-availability" class="help-section panel">
-          <h2>9. Current availability and planned features</h2>
+          <h2>10. Current availability and planned features</h2>
           <ul>
-            <li><strong>Local mode:</strong> the active route is saved in this browser's local storage database (IndexedDB, with a localStorage fallback). It is available again when you reopen the application in the same browser profile and at the same local address.</li>
+            <li><strong>Local and hosted modes:</strong> the active route is automatically saved in this browser (IndexedDB, with a localStorage fallback). Refreshing or reopening the same browser profile and origin restores the working route. Use Load Demo route in the planner footer to explicitly replace it after confirmation. My Routes snapshots are independent of autosave.</li>
             <li><strong>GPX / TCX:</strong> route import is available; GPX export is available.</li>
-            <li><strong>Ride with GPS:</strong> account connection and route import are available when the secure integration API is configured. Imported routes are saved locally in this browser. Exporting or modifying Ride with GPS routes is not supported.</li>
+            <li><strong>Ride with GPS:</strong> account and pinned route browsing, source and visibility filters, and direct import by route URL or ID are available when the secure integration API is configured. Restricted routes require provider authorization. Imported routes are saved locally in this browser; writing routes back to Ride with GPS is not supported.</li>
             <li><strong>My Routes:</strong> locally saved route library is available in this browser. Hosted route storage and transfers are planned.</li>
             <li><strong>Hosted mode:</strong> the API can run with or without the optional database. Ride with GPS and Rest Stop Discovery require the API and appropriate configuration. ERP account authentication and hosted route saving/loading are not implemented. Do not assume routes are being saved to a hosted account.</li>
             <li><strong>Places along route:</strong> Rest Stop Discovery is available when the API and Overpass service are reachable.</li>
           </ul>
+          <a href="#help-home">Top</a>
         </section>
       </div>
       <div class="help-footer-actions">
@@ -1820,7 +1909,7 @@
           </button>
         </div>
         <div class="hint">
-          Tip: click the blue route line to add a split, or click an existing checkpoint to edit it.
+          Tip: click the blue route line to add a checkpoint, or click an existing checkpoint to edit it.
         </div>
         <div class="sidebar-foot">
           <span>ROUTE GEOMETRY</span><strong>Preserve original roads</strong
@@ -2045,7 +2134,7 @@
     <footer v-if="!settingsOpen && !helpOpen && !myRoutesOpen && !rideWithGpsOpen" class="bottom-bar">
       <div class="status"><span class="status-dot"></span>{{ store.error || store.notice }}</div>
       <div class="footer-actions">
-        <button @click="fitRoute">◎ Fit route</button
+        <button ref="demoTrigger" @click="loadDemoRoute">Load Demo route</button><button @click="fitRoute">◎ Fit route</button>
         ><button @click="exportGpx">⇩ Export GPX</button
         ><button
           class="primary-btn"

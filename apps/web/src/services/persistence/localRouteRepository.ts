@@ -6,6 +6,7 @@ const DATABASE_VERSION = 2
 const STORE_NAME = 'workspace'
 const ACTIVE_ROUTE_KEY = 'active-route'
 const LOCAL_STORAGE_KEY = 'endurance-route-planner:active-route'
+const PENDING_KEY = 'endurance-route-planner:active-route:pending'
 const SAVED_ROUTES_KEY = 'saved-routes'
 const SAVED_ROUTES_STORAGE_KEY = 'endurance-route-planner:saved-routes:v1'
 
@@ -16,28 +17,21 @@ export interface SavedLocalRoute {
   updatedAt: string
 }
 
-/**
- * Browser-only persistence for standalone mode. IndexedDB is used for route
- * geometry because imported GPX/TCX tracks can exceed localStorage's small
- * synchronous quota. localStorage remains a fallback for restricted browsers.
- */
 export class LocalRouteRepository implements RouteRepository {
   private databasePromise?: Promise<IDBDatabase>
 
   async loadActiveRoute(): Promise<RoutePlan | null> {
+    // A pending synchronous snapshot is newer than the last committed IDB value.
+    const pending = this.loadFallback(PENDING_KEY)
+    if (pending) return pending
     try {
       if (typeof indexedDB === 'undefined') return this.loadFallback()
       const database = await this.openDatabase()
       const savedRoute = await new Promise<RoutePlan | null>((resolve, reject) => {
-        const request = database
-          .transaction(STORE_NAME, 'readonly')
-          .objectStore(STORE_NAME)
-          .get(ACTIVE_ROUTE_KEY)
+        const request = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(ACTIVE_ROUTE_KEY)
         request.onsuccess = () => resolve((request.result as RoutePlan | undefined) ?? null)
         request.onerror = () => reject(request.error)
       })
-      // A previous browser session may have needed the localStorage fallback.
-      // Check it when IndexedDB is available but has no active-route record.
       return savedRoute ?? this.loadFallback()
     } catch (error) {
       console.warn('IndexedDB could not load the saved route; trying browser storage.', error)
@@ -50,10 +44,7 @@ export class LocalRouteRepository implements RouteRepository {
       if (typeof indexedDB === 'undefined') return this.loadSavedRoutesFallback()
       const database = await this.openDatabase()
       const saved = await new Promise<SavedLocalRoute[] | null>((resolve, reject) => {
-        const request = database
-          .transaction(STORE_NAME, 'readonly')
-          .objectStore(STORE_NAME)
-          .get(SAVED_ROUTES_KEY)
+        const request = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(SAVED_ROUTES_KEY)
         request.onsuccess = () => resolve((request.result as SavedLocalRoute[] | undefined) ?? null)
         request.onerror = () => reject(request.error)
       })
@@ -70,14 +61,10 @@ export class LocalRouteRepository implements RouteRepository {
     const now = new Date().toISOString()
     const existing = existingId ? routes.find((item) => item.id === existingId) : undefined
     const entry: SavedLocalRoute = {
-      id: existing?.id ?? this.createId(),
-      route: snapshot,
-      savedAt: existing?.savedAt ?? now,
-      updatedAt: now,
+      id: existing?.id ?? this.createId(), route: snapshot,
+      savedAt: existing?.savedAt ?? now, updatedAt: now,
     }
-    const next = existing
-      ? routes.map((item) => (item.id === entry.id ? entry : item))
-      : [entry, ...routes]
+    const next = existing ? routes.map((item) => (item.id === entry.id ? entry : item)) : [entry, ...routes]
     await this.writeSavedRoutes(next)
     return entry
   }
@@ -99,11 +86,8 @@ export class LocalRouteRepository implements RouteRepository {
       })
     } catch (error) {
       console.warn('IndexedDB could not save the route library; trying browser storage.', error)
-      try {
-        localStorage.setItem(SAVED_ROUTES_STORAGE_KEY, JSON.stringify(routes))
-      } catch {
-        throw new Error('Unable to save routes in this browser. Browser storage may be full.')
-      }
+      try { localStorage.setItem(SAVED_ROUTES_STORAGE_KEY, JSON.stringify(routes)) }
+      catch { throw new Error('Unable to save routes in this browser. Browser storage may be full.') }
     }
   }
 
@@ -119,15 +103,21 @@ export class LocalRouteRepository implements RouteRepository {
   }
 
   private createId(): string {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
-      return crypto.randomUUID()
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
     return `route-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
   }
 
-  async saveActiveRoute(route: RoutePlan): Promise<void> {
-    // JSON serialization removes Vue's reactive proxies before structured storage.
-    const snapshot = JSON.parse(JSON.stringify(route)) as RoutePlan
+  stageActiveRoute(route: RoutePlan): void {
+    try { localStorage.setItem(PENDING_KEY, JSON.stringify(route)) } catch { /* best effort */ }
+  }
 
+  async saveActiveRoute(route: RoutePlan): Promise<void> {
+    const serialized = JSON.stringify(route)
+    const snapshot = JSON.parse(serialized) as RoutePlan
+    // Best effort synchronous recovery snapshot, including during pagehide.
+    // Large tracks may exceed localStorage; IndexedDB remains the primary store.
+    let journaled = false
+    try { localStorage.setItem(PENDING_KEY, serialized); journaled = true } catch { /* IDB may still succeed */ }
     try {
       if (typeof indexedDB === 'undefined') throw new Error('IndexedDB is unavailable.')
       const database = await this.openDatabase()
@@ -138,19 +128,22 @@ export class LocalRouteRepository implements RouteRepository {
         transaction.onerror = () => reject(transaction.error)
         transaction.onabort = () => reject(transaction.error)
       })
+      try {
+        // Do not clear a newer recovery snapshot written by another save.
+        if (localStorage.getItem(PENDING_KEY) === serialized) localStorage.removeItem(PENDING_KEY)
+        localStorage.removeItem(LOCAL_STORAGE_KEY)
+      } catch { /* storage may be unavailable */ }
     } catch (error) {
       console.warn('IndexedDB could not save the route; trying browser storage.', error)
-      try {
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot))
-      } catch (fallbackError) {
-        console.error('Unable to persist the local route in this browser.', fallbackError)
-      }
+      if (journaled) return
+      try { localStorage.setItem(PENDING_KEY, serialized) }
+      catch { throw new Error('Unable to persist the active route in this browser.') }
     }
   }
 
-  private loadFallback(): RoutePlan | null {
+  private loadFallback(key = LOCAL_STORAGE_KEY): RoutePlan | null {
     try {
-      const value = localStorage.getItem(LOCAL_STORAGE_KEY)
+      const value = localStorage.getItem(key)
       return value ? (JSON.parse(value) as RoutePlan) : null
     } catch (error) {
       console.warn('Unable to read the browser-storage route backup.', error)
@@ -160,33 +153,20 @@ export class LocalRouteRepository implements RouteRepository {
 
   private openDatabase(): Promise<IDBDatabase> {
     if (this.databasePromise) return this.databasePromise
-
     this.databasePromise = new Promise((resolve, reject) => {
       const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION)
       request.onupgradeneeded = () => {
         const database = request.result
-        if (!database.objectStoreNames.contains(STORE_NAME)) {
-          database.createObjectStore(STORE_NAME)
-        }
+        if (!database.objectStoreNames.contains(STORE_NAME)) database.createObjectStore(STORE_NAME)
       }
       request.onsuccess = () => {
         const database = request.result
-        database.onversionchange = () => {
-          database.close()
-          this.databasePromise = undefined
-        }
+        database.onversionchange = () => { database.close(); this.databasePromise = undefined }
         resolve(database)
       }
-      request.onerror = () => {
-        this.databasePromise = undefined
-        reject(request.error)
-      }
-      request.onblocked = () => {
-        this.databasePromise = undefined
-        reject(new Error('The local route database is blocked by another tab.'))
-      }
+      request.onerror = () => { this.databasePromise = undefined; reject(request.error) }
+      request.onblocked = () => { this.databasePromise = undefined; reject(new Error('The local route database is blocked by another tab.')) }
     })
-
     return this.databasePromise
   }
 }

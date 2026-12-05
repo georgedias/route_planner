@@ -1,88 +1,61 @@
-import {
-  Controller,
-  Get,
-  Header,
-  Headers,
-  Param,
-  Post,
-  Query,
-  Req,
-  Res,
-  UnauthorizedException,
-} from '@nestjs/common'
+import { Controller, Get, Header, Headers, HttpCode, HttpStatus, Param, Post, Query, Req, Res, UnauthorizedException } from '@nestjs/common'
 import type { Request, Response } from 'express'
 import { RideWithGpsService } from './ride-with-gps.service'
 
 @Controller('integrations/ridewithgps')
 export class RideWithGpsController {
   constructor(private readonly rideWithGps: RideWithGpsService) {}
-
-  @Header('Cache-Control', 'no-store')
+  @Header('Cache-Control','no-store')
   @Get('connect')
-  connect(@Res({ passthrough: true }) response: Response) {
+  connect(@Res({passthrough:true}) response: Response) {
     const result = this.rideWithGps.createState()
-    response.append('Set-Cookie', result.cookie)
-    return { authorizationUrl: result.authorizationUrl }
+    response.append('Set-Cookie',result.cookie)
+    return {authorizationUrl:result.authorizationUrl}
   }
-
-  @Header('Cache-Control', 'no-store')
+  @Header('Cache-Control','no-store')
   @Get('callback')
-  async callback(
-    @Query('code') code: string,
-    @Query('state') state: string,
-    @Query('error') error: string,
-    @Req() request: Request,
-    @Res() response: Response,
-  ) {
-    const clearState = this.rideWithGps.clearStateCookie()
-    if (error) {
-      response.setHeader('Set-Cookie', clearState)
-      return response.redirect(`${this.rideWithGps.getReturnUrl()}?rwgps=denied`)
-    }
-    if (
-      !code ||
-      !this.rideWithGps.verifyState(state, this.rideWithGps.getStateCookie(request.headers.cookie))
-    ) {
-      throw new UnauthorizedException('Ride with GPS authorization state validation failed.')
-    }
-    const session = await this.rideWithGps.exchangeCode(code)
-    response.setHeader('Set-Cookie', [session.cookie, clearState])
-    return response.redirect(`${this.rideWithGps.getReturnUrl()}?rwgps=connected`)
+  async callback(@Query('code') code: string,@Query('state') state: string,@Query('error') error: string,@Req() request: Request,@Res() response: Response) {
+    const target = new URL(this.rideWithGps.getReturnUrl())
+    const clear = this.rideWithGps.clearStateCookie()
+    response.setHeader('Set-Cookie',clear)
+    try {
+      if (!this.rideWithGps.verifyState(state,this.rideWithGps.getStateCookie(request.headers.cookie))) throw new UnauthorizedException()
+      if (error) target.searchParams.set('rwgps','denied')
+      else {
+        if (typeof code !== 'string' || !code) throw new UnauthorizedException()
+        const session = await this.rideWithGps.exchangeCode(code)
+        response.setHeader('Set-Cookie',[session.cookie,clear])
+        target.searchParams.set('rwgps','connected')
+      }
+    } catch { target.searchParams.set('rwgps','failed') }
+    return response.redirect(target.toString())
   }
-
-  @Header('Cache-Control', 'no-store')
+  @Header('Cache-Control','no-store')
   @Get('status')
-  status(@Req() request: Request) {
-    const cookie = request.headers.cookie ?? ''
-    return { connected: this.rideWithGps.isConnected(cookie) }
+  status(@Req() request: Request,@Res({passthrough:true}) response: Response) {
+    const connected = this.rideWithGps.isConnected(request.headers.cookie)
+    if (!connected) response.append('Set-Cookie',this.rideWithGps.clearSessionCookie())
+    return {connected}
   }
-
-  @Header('Cache-Control', 'no-store')
+  @Header('Cache-Control','no-store')
   @Get('routes')
-  routes(@Req() request: Request, @Query('page') page = '1', @Query('search') search = '') {
-    return this.rideWithGps.listRoutes(
-      request.headers.cookie,
-      Math.max(1, Number(page) || 1),
-      search,
-    )
+  async routes(@Req() request: Request,@Res({passthrough:true}) response: Response,@Query('page') page = '1',@Query('search') search = '',@Query('source') source = 'all',@Query('visibility') visibility = 'all') {
+    try { return await this.rideWithGps.listRoutes(request.headers.cookie,typeof page === 'string' ? Number(page) : NaN,search,source,visibility) }
+    catch (error) { if (error instanceof UnauthorizedException) response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()); throw error }
   }
-
-  @Header('Cache-Control', 'no-store')
+  @Header('Cache-Control','no-store')
   @Get('routes/:id')
-  route(@Req() request: Request, @Param('id') id: string) {
-    return this.rideWithGps.getRoute(request.headers.cookie, Number(id))
+  async route(@Req() request: Request,@Res({passthrough:true}) response: Response,@Param('id') id: string) {
+    try { return await this.rideWithGps.getRoute(request.headers.cookie,Number(id)) }
+    catch (error) { if (error instanceof UnauthorizedException) response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()); throw error }
   }
-
-  @Header('Cache-Control', 'no-store')
+  @Header('Cache-Control','no-store')
   @Post('disconnect')
-  async disconnect(
-    @Req() request: Request,
-    @Headers('origin') origin: string | undefined,
-    @Res() response: Response,
-  ) {
-    this.rideWithGps.assertTrustedOrigin(origin)
-    await this.rideWithGps.revoke(request.headers.cookie)
-    response.setHeader('Set-Cookie', this.rideWithGps.clearSessionCookie())
-    return response.json({ connected: false })
+  @HttpCode(HttpStatus.OK)
+  async disconnect(@Req() request: Request,@Headers('origin') origin: string | undefined,@Headers('x-erp-request') marker: string | undefined,@Res() response: Response) {
+    this.rideWithGps.assertTrustedOrigin(origin,marker)
+    const revoked = await this.rideWithGps.revoke(request.headers.cookie)
+    response.setHeader('Set-Cookie',this.rideWithGps.clearSessionCookie())
+    return response.json({connected:false,revoked})
   }
 }

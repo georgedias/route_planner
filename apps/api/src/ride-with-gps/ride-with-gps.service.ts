@@ -1,246 +1,178 @@
-import {
-  Injectable,
-  BadRequestException,
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from '@nestjs/common'
+import { Injectable, BadRequestException, ServiceUnavailableException, UnauthorizedException, BadGatewayException, GatewayTimeoutException, HttpException } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
-import {
-  createCipheriv,
-  createDecipheriv,
-  createHmac,
-  randomBytes,
-  timingSafeEqual,
-} from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
-const RWGPS_ORIGIN = 'https://ridewithgps.com'
-const RWGPS_API = `${RWGPS_ORIGIN}/api/v1`
-const STATE_COOKIE = 'erp_rwgps_state'
-const SESSION_COOKIE = 'erp_rwgps_session'
-const SESSION_MAX_AGE = 60 * 60 * 24 * 30
-
-type TokenResponse = { access_token?: string; user_id?: number; created_at?: number }
-type RouteSummary = Record<string, unknown> & { id: number; name: string }
+const ORIGIN = 'https://ridewithgps.com'
+const PATH = '/api/v1/integrations/ridewithgps'
+const STATE = 'erp_rwgps_state'
+const SESSION = 'erp_rwgps_session'
+const SESSION_AGE = 30 * 86400
+const STATE_AGE = 600
 
 @Injectable()
 export class RideWithGpsService {
   constructor(private readonly config: ConfigService) {}
-
   private required(name: string): string {
-    const value = this.config.get<string>(name)
-    if (!value) throw new ServiceUnavailableException(`Ride with GPS is not configured (${name}).`)
+    const value = this.config.get<string>(name)?.trim()
+    if (!value || /^YOUR_/i.test(value)) throw new ServiceUnavailableException(`Ride with GPS is not configured (${name}).`)
     return value
   }
-
-  private get apiKey() {
-    return this.required('RWGPS_API_KEY')
-  }
-  private get clientId() {
-    return this.required('RWGPS_CLIENT_ID')
-  }
-  private get clientSecret() {
-    return this.required('RWGPS_CLIENT_SECRET')
-  }
-  private get redirectUri() {
-    return this.required('RWGPS_REDIRECT_URI')
-  }
-  private get encryptionKey(): Buffer {
-    const raw = this.required('RWGPS_SESSION_ENCRYPTION_KEY')
-    const key = Buffer.from(raw, 'base64')
-    if (key.length !== 32)
-      throw new ServiceUnavailableException(
-        'RWGPS_SESSION_ENCRYPTION_KEY must be a base64-encoded 32-byte key.',
-      )
+  private key(name: string): Buffer {
+    const key = Buffer.from(this.required(name), 'base64')
+    if (key.length !== 32) throw new ServiceUnavailableException(`${name} must be a base64-encoded 32-byte key.`)
     return key
   }
-  private get stateKey(): string {
-    return this.required('RWGPS_STATE_SECRET')
-  }
-  private get returnUrl(): string {
-    return this.required('RWGPS_RETURN_URL')
-  }
-
-  createState(): { state: string; cookie: string; authorizationUrl: string } {
-    const nonce = randomBytes(32).toString('base64url')
-    const signature = createHmac('sha256', this.stateKey).update(nonce).digest('base64url')
-    const state = `${nonce}.${signature}`
-    const authorization = new URL('/oauth/authorize', RWGPS_ORIGIN)
-    authorization.searchParams.set('client_id', this.clientId)
-    authorization.searchParams.set('redirect_uri', this.redirectUri)
-    authorization.searchParams.set('response_type', 'code')
-    authorization.searchParams.set('state', state)
-    return {
-      state,
-      cookie: this.cookie(STATE_COOKIE, state, 600, 'Lax'),
-      authorizationUrl: authorization.toString(),
-    }
-  }
-
-  verifyState(state: string, cookieState: string): boolean {
-    if (!state || !cookieState || state !== cookieState) return false
-    const [nonce, signature] = state.split('.')
-    if (!nonce || !signature) return false
-    const expected = createHmac('sha256', this.stateKey).update(nonce).digest()
-    let actual: Buffer
+  private url(name: string): string {
+    const raw = this.required(name)
     try {
-      actual = Buffer.from(signature, 'base64url')
-    } catch {
-      return false
-    }
-    return actual.length === expected.length && timingSafeEqual(actual, expected)
+      const u = new URL(raw)
+      if (u.username || u.password || u.hash || (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(u.hostname)))) throw new Error()
+      return u.toString()
+    } catch { throw new ServiceUnavailableException(`Invalid ${name}. Use HTTPS or loopback HTTP.`) }
   }
-
-  async exchangeCode(code: string): Promise<{ cookie: string }> {
-    const response = await fetch(`${RWGPS_ORIGIN}/oauth/token.json`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({
-        grant_type: 'authorization_code',
-        code,
-        client_id: this.clientId,
-        client_secret: this.clientSecret,
-        redirect_uri: this.redirectUri,
-      }),
-    })
-    const data = (await response.json()) as TokenResponse
-    if (!response.ok || !data.access_token)
-      throw new UnauthorizedException('Ride with GPS authorization could not be completed.')
-    const encrypted = this.encrypt(
-      JSON.stringify({ token: data.access_token, userId: data.user_id, connectedAt: Date.now() }),
-    )
-    return { cookie: this.cookie(SESSION_COOKIE, encrypted, SESSION_MAX_AGE, 'Lax') }
+  private origins(): string[] { return (this.config.get<string>('WEB_ORIGIN') || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean) }
+  getReturnUrl(): string {
+    const url = this.url('RWGPS_RETURN_URL')
+    if (!this.origins().includes(new URL(url).origin)) throw new ServiceUnavailableException('Ride with GPS return origin is not allowed.')
+    return url
   }
-
-  async revoke(cookieHeader: string | undefined): Promise<void> {
-    const session = this.readSession(cookieHeader)
-    if (!session) return
+  private validateConfig() {
+    for (const name of ['RWGPS_API_KEY','RWGPS_CLIENT_ID','RWGPS_CLIENT_SECRET']) this.required(name)
+    this.url('RWGPS_REDIRECT_URI'); this.getReturnUrl()
+    if (this.key('RWGPS_STATE_SECRET').equals(this.key('RWGPS_SESSION_ENCRYPTION_KEY'))) throw new ServiceUnavailableException('OAuth state and session keys must be different.')
+  }
+  private cookie(name: string, value: string, age: number): string {
+    return `${name}=${encodeURIComponent(value)}; Path=${PATH}; HttpOnly; SameSite=Lax; Max-Age=${age}${this.config.get<string>('NODE_ENV') === 'production' ? '; Secure' : ''}`
+  }
+  clearStateCookie() { return this.cookie(STATE, '', 0) }
+  clearSessionCookie() { return this.cookie(SESSION, '', 0) }
+  private readCookie(header: string | undefined, name: string): string {
+    try { return decodeURIComponent(header?.split(';').map(s => s.trim()).find(s => s.startsWith(`${name}=`))?.slice(name.length + 1) || '') } catch { return '' }
+  }
+  getStateCookie(header?: string) { return this.readCookie(header, STATE) }
+  createState() {
+    this.validateConfig()
+    const payload = `${Date.now()}.${randomBytes(32).toString('base64url')}`
+    const state = `${payload}.${createHmac('sha256', this.key('RWGPS_STATE_SECRET')).update(payload).digest('base64url')}`
+    const url = new URL('/oauth/authorize', ORIGIN)
+    url.search = new URLSearchParams({client_id:this.required('RWGPS_CLIENT_ID'),redirect_uri:this.url('RWGPS_REDIRECT_URI'),response_type:'code',state}).toString()
+    return {state,cookie:this.cookie(STATE,state,STATE_AGE),authorizationUrl:url.toString()}
+  }
+  verifyState(state: string, cookie: string): boolean {
+    if (typeof state !== 'string' || !state || state !== cookie || state.length > 256) return false
+    const parts = state.split('.')
+    if (parts.length !== 3) return false
+    const [stamp,nonce,signature] = parts
+    const age = Date.now() - Number(stamp)
+    if (!/^\d+$/.test(stamp) || !nonce || !Number.isFinite(age) || age < 0 || age > STATE_AGE * 1000) return false
+    const expected = createHmac('sha256',this.key('RWGPS_STATE_SECRET')).update(`${stamp}.${nonce}`).digest()
+    const actual = Buffer.from(signature,'base64url')
+    return actual.length === expected.length && timingSafeEqual(actual,expected)
+  }
+  private async upstream(url: string | URL, init: RequestInit = {}, json = true): Promise<Record<string, unknown>> {
     try {
-      await fetch(`${RWGPS_ORIGIN}/oauth/revoke.json`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          client_id: this.clientId,
-          client_secret: this.clientSecret,
-          token: session.token,
-        }),
-      })
-    } catch {
-      /* Clearing the local session remains the important disconnect action. */
+      const response = await fetch(url,{...init,redirect:'error',signal:AbortSignal.timeout(15000)})
+      if (response.status === 401) throw new UnauthorizedException('Ride with GPS authorization expired or was revoked. Reconnect your account.')
+      if (response.status === 403) throw new HttpException('Ride with GPS denied access to this resource.',403)
+      if (response.status === 429) throw new HttpException('Ride with GPS rate limit reached. Try again later.',429)
+      if (response.status === 404) throw new HttpException('Ride with GPS resource not found.',404)
+      if (!response.ok) throw new BadGatewayException('Ride with GPS rejected the upstream request.')
+      if (!json) return {}
+      const body: unknown = await response.json()
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadGatewayException('Invalid Ride with GPS response.')
+      return body as Record<string,unknown>
+    } catch (error) {
+      if (error instanceof HttpException) throw error
+      if (error instanceof Error && ['TimeoutError','AbortError'].includes(error.name)) throw new GatewayTimeoutException('Ride with GPS request timed out.')
+      throw new BadGatewayException('Ride with GPS returned an unreadable response or is unavailable.')
     }
   }
-
-  isConnected(cookieHeader?: string): boolean {
-    return this.readSession(cookieHeader) !== null
+  private post(path: string, body: Record<string,string>, json = true) { return this.upstream(`${ORIGIN}${path}`,{method:'POST',headers:{'content-type':'application/json',accept:'application/json'},body:JSON.stringify(body)},json) }
+  async exchangeCode(code: string) {
+    this.validateConfig()
+    const data = await this.post('/oauth/token.json',{grant_type:'authorization_code',code,client_id:this.required('RWGPS_CLIENT_ID'),client_secret:this.required('RWGPS_CLIENT_SECRET'),redirect_uri:this.url('RWGPS_REDIRECT_URI')})
+    if (typeof data.access_token !== 'string' || !data.access_token.trim()) throw new UnauthorizedException('Ride with GPS authorization could not be completed.')
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm',this.key('RWGPS_SESSION_ENCRYPTION_KEY'),iv)
+    const encrypted = Buffer.concat([cipher.update(JSON.stringify({token:data.access_token,connectedAt:Date.now()}),'utf8'),cipher.final()])
+    return {cookie:this.cookie(SESSION,Buffer.concat([iv,cipher.getAuthTag(),encrypted]).toString('base64url'),SESSION_AGE)}
   }
-
-  async listRoutes(cookieHeader: string | undefined, page: number, search: string) {
-    const session = this.readSession(cookieHeader)
+  private readSession(header?: string): {token:string} | null {
+    try {
+      const raw = this.readCookie(header,SESSION)
+      if (!raw || raw.length > 8192) return null
+      const payload = Buffer.from(raw,'base64url')
+      if (payload.length < 29) return null
+      const cipher = createDecipheriv('aes-256-gcm',this.key('RWGPS_SESSION_ENCRYPTION_KEY'),payload.subarray(0,12))
+      cipher.setAuthTag(payload.subarray(12,28))
+      const data = JSON.parse(Buffer.concat([cipher.update(payload.subarray(28)),cipher.final()]).toString('utf8'))
+      const age = Date.now() - data.connectedAt
+      return typeof data.token === 'string' && data.token.length > 0 && typeof data.connectedAt === 'number' && Number.isFinite(age) && age >= 0 && age <= SESSION_AGE * 1000 ? {token:data.token} : null
+    } catch { return null }
+  }
+  isConnected(header?: string) { return this.readSession(header) !== null }
+  private headers(header?: string) {
+    const session = this.readSession(header)
     if (!session) throw new UnauthorizedException('Connect your Ride with GPS account first.')
-    const url = new URL(`${RWGPS_API}/routes.json`)
-    url.searchParams.set('page', String(page))
-    url.searchParams.set('page_size', '100')
-    if (search.trim()) url.searchParams.set('name', search.trim())
-    const response = await fetch(url, {
-      headers: {
-        'x-rwgps-api-key': this.apiKey,
-        authorization: `Bearer ${session.token}`,
-        accept: 'application/json',
-      },
-    })
-    const body = (await response.json()) as {
-      routes?: RouteSummary[]
-      meta?: unknown
-      errors?: string[]
+    return {'x-rwgps-api-key':this.required('RWGPS_API_KEY'),authorization:`Bearer ${session.token}`,accept:'application/json'}
+  }
+  async listRoutes(header: string | undefined, page: number, search: string, source = 'all', visibility = 'all') {
+    if (!Number.isSafeInteger(page) || page < 1 || typeof search !== 'string' || search.length > 200 || !['all','account','pinned'].includes(source) || typeof visibility !== 'string' || !/^[a-z_]{1,40}$/.test(visibility)) throw new BadRequestException('Invalid route library filters.')
+    const headers = this.headers(header)
+    type Route = Record<string, unknown> & {id: number; name: string; sources: string[]}
+    const merged = new Map<number, Route>()
+    const warnings: string[] = []
+    const add = (rows: unknown, origin: string) => {
+      if (!Array.isArray(rows)) throw new BadGatewayException('Invalid Ride with GPS route list.')
+      for (const row of rows) {
+        if (!row || !Number.isSafeInteger(row.id) || row.id <= 0 || typeof row.name !== 'string') { warnings.push('Some invalid route records were omitted.'); continue }
+        const old = merged.get(row.id)
+        merged.set(row.id, {...row, ...old, sources: [...new Set([...(old?.sources ?? []), origin])]})
+      }
     }
-    if (!response.ok)
-      throw new UnauthorizedException(
-        body.errors?.join(', ') || 'Unable to retrieve Ride with GPS routes.',
-      )
-    return { routes: body.routes ?? [], meta: body.meta ?? null }
+    // Keep the existing OAuth Bearer authentication for both endpoints.
+    const jobs: Array<{source: string; run: () => Promise<void>}> = []
+    if (source !== 'pinned') jobs.push({source:'account', run: async () => {
+      for (let n = 1; n <= 10; n++) {
+        const url = new URL(`${ORIGIN}/api/v1/routes.json`)
+        url.search = new URLSearchParams({page:String(n),page_size:'100'}).toString()
+        const body = await this.upstream(url,{headers})
+        add(body.routes,'account')
+        const pagination = (body.meta as {pagination?: {page_count?: number}} | undefined)?.pagination
+        if (!Number.isSafeInteger(pagination?.page_count) || Number(pagination?.page_count) < 0) throw new BadGatewayException('Invalid account pagination metadata.')
+        if (n >= Number(pagination?.page_count)) return
+      }
+      warnings.push('Account library exceeds the 1,000-route retrieval limit; results are incomplete.')
+    }})
+    if (source !== 'account') jobs.push({source:'pinned', run: async () => {
+      const body = await this.upstream(`${ORIGIN}/api/v1/collections/pinned.json`,{headers})
+      add((body.collection as {routes?: unknown} | undefined)?.routes,'pinned')
+    }})
+    const outcomes = await Promise.allSettled(jobs.map(j => j.run()))
+    let successes = 0
+    for (let i = 0; i < outcomes.length; i++) {
+      const outcome = outcomes[i]
+      if (outcome.status === 'fulfilled') { successes++; continue }
+      if (outcome.reason instanceof UnauthorizedException) throw outcome.reason
+      warnings.push(`Unable to fully retrieve ${jobs[i].source} routes (${outcome.reason instanceof HttpException ? outcome.reason.getStatus() : 'upstream error'}).`)
+    }
+    if (!successes && !merged.size) { const failure = outcomes.find(o => o.status === 'rejected'); if (failure?.status === 'rejected') throw failure.reason }
+    const all = [...merged.values()]
+    const matching = all.filter(r => (visibility === 'all' || r.visibility === visibility) && r.name.toLowerCase().includes(search.trim().toLowerCase())).sort((a,b) => a.name.localeCompare(b.name) || a.id-b.id)
+    return {routes:matching.slice((page-1)*100,page*100),meta:{pagination:{record_count:matching.length,page_count:Math.ceil(matching.length/100),page_size:100},warnings:[...new Set(warnings)],visibility_options:[...new Set(all.map(r=>r.visibility).filter((v): v is string => typeof v === 'string' && /^[a-z_]{1,40}$/.test(v)))]}}
   }
-
-  async getRoute(cookieHeader: string | undefined, routeId: number) {
-    const session = this.readSession(cookieHeader)
-    if (!session) throw new UnauthorizedException('Connect your Ride with GPS account first.')
-    if (!Number.isSafeInteger(routeId) || routeId <= 0)
-      throw new BadRequestException('Invalid Ride with GPS route ID.')
-    const response = await fetch(`${RWGPS_API}/routes/${routeId}.json`, {
-      headers: {
-        'x-rwgps-api-key': this.apiKey,
-        authorization: `Bearer ${session.token}`,
-        accept: 'application/json',
-      },
-    })
-    const body = (await response.json()) as { route?: Record<string, unknown>; errors?: string[] }
-    if (!response.ok || !body.route)
-      throw new BadRequestException(
-        body.errors?.join(', ') || 'Unable to retrieve that Ride with GPS route.',
-      )
+  async getRoute(header: string | undefined,id: number) {
+    if (!Number.isSafeInteger(id) || id <= 0) throw new BadRequestException('Invalid Ride with GPS route ID.')
+    const body = await this.upstream(`${ORIGIN}/api/v1/routes/${id}.json`,{headers:this.headers(header)})
+    if (!body.route || typeof body.route !== 'object' || Array.isArray(body.route)) throw new BadGatewayException('Invalid Ride with GPS route response.')
     return body.route
   }
-
-  private readSession(cookieHeader?: string): { token: string; userId?: number } | null {
-    const value = this.readCookie(cookieHeader, SESSION_COOKIE)
-    if (!value) return null
-    try {
-      const session = JSON.parse(this.decrypt(value)) as { token?: string; userId?: number }
-      return session.token ? { token: session.token, userId: session.userId } : null
-    } catch {
-      return null
-    }
+  async revoke(header?: string): Promise<boolean> {
+    const session = this.readSession(header)
+    if (!session) return false
+    try { await this.post('/oauth/revoke.json',{client_id:this.required('RWGPS_CLIENT_ID'),client_secret:this.required('RWGPS_CLIENT_SECRET'),token:session.token},false); return true } catch { return false }
   }
-
-  private encrypt(value: string): string {
-    const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', this.encryptionKey, iv)
-    const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()])
-    return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url')
-  }
-  private decrypt(value: string): string {
-    const payload = Buffer.from(value, 'base64url')
-    if (payload.length < 29) throw new Error('Invalid session')
-    const decipher = createDecipheriv('aes-256-gcm', this.encryptionKey, payload.subarray(0, 12))
-    decipher.setAuthTag(payload.subarray(12, 28))
-    return Buffer.concat([decipher.update(payload.subarray(28)), decipher.final()]).toString('utf8')
-  }
-  private cookie(name: string, value: string, maxAge: number, sameSite: 'Lax' | 'None'): string {
-    const production = this.config.get<string>('NODE_ENV') === 'production'
-    const secure = production ? '; Secure' : ''
-    const cookieSite = production ? sameSite : 'Lax'
-    return `${name}=${encodeURIComponent(value)}; Path=/api/v1/integrations/ridewithgps; HttpOnly; SameSite=${cookieSite}; Max-Age=${maxAge}${secure}`
-  }
-  clearSessionCookie(): string {
-    const production = this.config.get<string>('NODE_ENV') === 'production'
-    return `${SESSION_COOKIE}=; Path=/api/v1/integrations/ridewithgps; HttpOnly; SameSite=Lax; Max-Age=0${production ? '; Secure' : ''}`
-  }
-  clearStateCookie(): string {
-    const production = this.config.get<string>('NODE_ENV') === 'production'
-    return `${STATE_COOKIE}=; Path=/api/v1/integrations/ridewithgps; HttpOnly; SameSite=Lax; Max-Age=0${production ? '; Secure' : ''}`
-  }
-  private readCookie(header: string | undefined, name: string): string | null {
-    const part = header
-      ?.split(';')
-      .map((item) => item.trim())
-      .find((item) => item.startsWith(`${name}=`))
-    if (!part) return null
-    try {
-      return decodeURIComponent(part.slice(name.length + 1))
-    } catch {
-      return null
-    }
-  }
-  getStateCookie(header?: string): string {
-    return this.readCookie(header, STATE_COOKIE) ?? ''
-  }
-  getReturnUrl(): string {
-    return this.returnUrl
-  }
-  assertTrustedOrigin(origin?: string): void {
-    if (!origin) return
-    const allowed = (this.config.get<string>('WEB_ORIGIN') || '')
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean)
-    if (!allowed.includes(origin)) throw new UnauthorizedException('Request origin is not allowed.')
+  assertTrustedOrigin(origin?: string, marker?: string) {
+    if (marker !== '1' || !origin || !this.origins().includes(origin)) throw new UnauthorizedException('Request origin or marker is not allowed.')
   }
 }

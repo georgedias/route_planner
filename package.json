@@ -8,6 +8,11 @@
     "apps/api",
     "packages/shared"
   ],
+  "overrides": {
+    "@nestjs/cli@12.0.15": {
+      "minimatch": "11.0.10"
+    }
+  },
   "scripts": {
     "dev": "npm run dev --workspace @endurance-route-planner/web",
     "dev:web": "npm run dev --workspace @endurance-route-planner/web",

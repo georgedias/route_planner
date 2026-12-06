@@ -4,6 +4,8 @@ backups
 **/backups
 dist
 **/dist
+coverage
+**/coverage
 .env
 .env.local
 .env.*.local

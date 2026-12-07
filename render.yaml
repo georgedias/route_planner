@@ -11,6 +11,8 @@ services:
         value: production
       - key: ERP_RENDER_HOSTED
         value: "true"
+      - key: ERP_ACCESS_MODE
+        value: public
       - key: ERP_ACCESS_USER
         value: erp
       - key: ERP_ACCESS_PASSWORD

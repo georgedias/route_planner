@@ -13,9 +13,11 @@ async function bootstrap() {
   const webOrigin = process.env.WEB_ORIGIN || 'http://localhost:5173'
 
   if (hosted) {
+    const mode = process.env.ERP_ACCESS_MODE || 'private'
+    if (mode !== 'public' && mode !== 'private') throw new Error('Invalid ERP_ACCESS_MODE')
     const user = process.env.ERP_ACCESS_USER || ''
     const password = process.env.ERP_ACCESS_PASSWORD || ''
-    if (!user || user.includes(':') || password.length < 24) {
+    if (mode === 'private' && (!user || user.includes(':') || password.length < 24)) {
       throw new Error('Hosted access requires a username and a password of at least 24 characters.')
     }
     const digest = (value: string) => createHash('sha256').update(value).digest()
@@ -28,6 +30,10 @@ async function bootstrap() {
       // Render's unauthenticated health probe receives only a generic status.
       if (req.method === 'GET' && req.path === '/healthz') {
         res.status(200).send('ok')
+        return
+      }
+      if (mode === 'public') {
+        next()
         return
       }
       const header = req.headers.authorization || ''

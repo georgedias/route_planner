@@ -1,16 +1,58 @@
 import 'reflect-metadata'
 import { ValidationPipe } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
+import { NestExpressApplication } from '@nestjs/platform-express'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { resolve } from 'node:path'
+import type { Request, Response, NextFunction } from 'express'
 import { AppModule } from './app.module'
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule)
+  const hosted = process.env.ERP_RENDER_HOSTED === 'true'
+  const app = await NestFactory.create<NestExpressApplication>(AppModule)
   const webOrigin = process.env.WEB_ORIGIN || 'http://localhost:5173'
+
+  if (hosted) {
+    const user = process.env.ERP_ACCESS_USER || ''
+    const password = process.env.ERP_ACCESS_PASSWORD || ''
+    if (!user || user.includes(':') || password.length < 24) {
+      throw new Error('Hosted access requires a username and a password of at least 24 characters.')
+    }
+    const digest = (value: string) => createHash('sha256').update(value).digest()
+    const expected = digest(`${user}:${password}`)
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('Referrer-Policy', 'no-referrer')
+      res.setHeader('X-Frame-Options', 'DENY')
+      res.setHeader('Cache-Control', 'no-store')
+      // Render's unauthenticated health probe receives only a generic status.
+      if (req.method === 'GET' && req.path === '/healthz') {
+        res.status(200).send('ok')
+        return
+      }
+      const header = req.headers.authorization || ''
+      const match = /^Basic ([A-Za-z0-9+/=]+)$/i.exec(header)
+      if (!match || !timingSafeEqual(digest(Buffer.from(match[1], 'base64').toString('utf8')), expected)) {
+        res.setHeader('WWW-Authenticate', 'Basic realm="ERP", charset="UTF-8"')
+        res.status(401).send('Authentication required')
+        return
+      }
+      next()
+    })
+    const webRoot = resolve(process.cwd(), '../web/dist')
+    app.useStaticAssets(webRoot, { index: false })
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (req.method === 'GET' && req.path === '/') {
+        res.sendFile(resolve(webRoot, 'index.html'))
+        return
+      }
+      next()
+    })
+  }
 
   app.setGlobalPrefix('api/v1')
   app.enableCors({ origin: webOrigin.split(',').map((origin) => origin.trim()), credentials: true })
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }))
-
   const port = Number(process.env.PORT || 3000)
   await app.listen(port, '0.0.0.0')
 }

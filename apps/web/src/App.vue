@@ -177,8 +177,10 @@
   const speedLabel = computed(() => (store.route.distanceUnit === 'mi' ? 'mph' : 'km/h'))
   // Convert canonical kilometre values only when presenting them in the UI.
   const displayDistance = (km: number, digits = 1) => store.fromKm(km).toFixed(digits)
-  const formatDuration = (mins: number) =>
-    `${Math.floor(Math.max(0, mins) / 60)}h ${Math.round(Math.max(0, mins) % 60)}m`
+  const formatDuration = (mins: number) => {
+    const totalMinutes = Math.round(Math.max(0, mins))
+    return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`
+  }
   const formatClock = (elapsedMinutes: number) => {
     const [startHour, startMinute] = store.route.startTime.split(':').map(Number)
     const total = Math.round(startHour * 60 + startMinute + elapsedMinutes)

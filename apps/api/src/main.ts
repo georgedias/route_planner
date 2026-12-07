@@ -24,7 +24,7 @@ async function bootstrap() {
     const expected = digest(`${user}:${password}`)
     app.use((req: Request, res: Response, next: NextFunction) => {
       res.setHeader('X-Content-Type-Options', 'nosniff')
-      res.setHeader('Referrer-Policy', 'no-referrer')
+      res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
       res.setHeader('X-Frame-Options', 'DENY')
       res.setHeader('Cache-Control', 'no-store')
       // Render's unauthenticated health probe receives only a generic status.

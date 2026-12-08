@@ -1,5 +1,8 @@
 # ERP API workspace
 
+**Release version: 1.0.0 — Initial Public Cloud Release.** Phase IV-D production acceptance was reported complete on December 7, 2026. The release tag is created after the final release build and deployment check.
+
+
 NestJS REST API for Endurance Route Planner. The API supports health checks, import-only Ride with GPS OAuth and OpenStreetMap rest stop discovery. PostgreSQL/PostGIS is optional. See the [repository README](../../README.md) for the frontend and local production workflow.
 
 ## Development
@@ -46,13 +49,38 @@ The integration is import-only. Configure the following on the secure API host:
 
 Generate the last two independently using `openssl rand -base64 32`. Keep all secrets out of frontend environment variables and source control. Register the exact callback URI with Ride with GPS. Set `WEB_ORIGIN` to the exact frontend origin(s), comma-separated if needed. Serve deployed services over HTTPS, preferably on same-site frontend and API domains.
 
-The API handles OAuth token exchange and read-only route listing/detail retrieval; the browser receives an encrypted HttpOnly session cookie. No route writes or synchronization are supported. This integration does not provide ERP account authentication or hosted route persistence. Local development and production hosted OAuth workflows passed user testing. Public deployment and automated security validation remain pending.
+The API handles OAuth token exchange and read-only route listing/detail retrieval; the browser receives an encrypted HttpOnly session cookie. No route writes or synchronization are supported. This integration does not provide ERP account authentication or hosted route persistence. One registered OAuth client serves all users; individual users authorize their own Ride with GPS accounts, not their own developer credentials. The public Render deployment and database-disabled health response were confirmed on December 7, 2026, before the multi-user update. The subsequent five multi-user production acceptance checks passed by user report on December 7, 2026.
+
+### Account identity and workspace checks
+
+`GET /api/v1/integrations/ridewithgps/identity` returns `{account: null}` when disconnected or `{account: {id, name}}` for the authenticated account, using the provider current-user endpoint. The new frontend sends `x-erp-account` on route and disconnect requests; the API checks it against the authenticated identity. Legacy clients omitting the header retain existing behavior. Identity lookup adds an upstream request and can fail independently of the local session status. No ERP account database is created.
 
 ### Route library and security hardening
 
 `GET /api/v1/integrations/ridewithgps/routes` accepts `page`, `search`, `source` (`all`, `account`, `pinned`) and `visibility` (`all` or a provider visibility value). The service combines `/api/v1/routes.json` and `/api/v1/collections/pinned.json`, excludes activities, deduplicates by route ID, filters and sorts before returning pages of 100. Metadata includes pagination, warnings and visibility options. Account retrieval is bounded to 1,000 records; warnings indicate incomplete retrieval. `GET /api/v1/integrations/ridewithgps/routes/:id` retrieves an authorized route for import, including direct URL/ID imports. No general collection browsing is implemented.
 
 OAuth state expires after ten minutes; encrypted sessions have a server-enforced 30-day maximum. Upstream requests are bounded by timeouts. Disconnect requires a trusted Origin and `x-erp-request: 1`; the response distinguishes local disconnection from confirmed revocation. Production cookies use Secure, HttpOnly and SameSite=Lax. Prefer same-origin deployment or compatible same-site HTTPS domains; cross-site cookie behavior remains a deployment acceptance requirement. Both secrets must be independent base64-encoded 32-byte values. OAuth configuration is required when using the integration, not for basic API startup.
+
+## API rate limiting (optional configuration)
+
+Rate limiting is enabled automatically in local, Render and VPS API processes. No additional Render environment variables are required. Set an override only when needed; values must be positive safe integers (requests per minute). Missing or invalid values use the defaults.
+
+| Environment variable | Default | Endpoint category |
+|---|---:|---|
+| `ERP_RATE_CONNECT_PER_MINUTE` | 10 | OAuth connect |
+| `ERP_RATE_CALLBACK_PER_MINUTE` | 20 | OAuth callback |
+| `ERP_RATE_STATUS_PER_MINUTE` | 60 | Connection status |
+| `ERP_RATE_IDENTITY_PER_MINUTE` | 60 | Account identity |
+| `ERP_RATE_ROUTES_PER_MINUTE` | 20 | Route library |
+| `ERP_RATE_ROUTE_PER_MINUTE` | 30 | Individual route |
+| `ERP_RATE_DISCONNECT_PER_MINUTE` | 10 | Disconnect |
+| `ERP_RATE_REST_PER_MINUTE` | 15 | Rest stop endpoints |
+
+The limiter uses fixed one-minute windows per client IP and category, with a per-process global category ceiling of 20 times the configured limit and a maximum of 10,000 client/category buckets per window. Exceeding a limit returns HTTP 429 with `Retry-After` (seconds until the next window). Health endpoints and OPTIONS requests are exempt. Counters reset on process restart; this is not distributed rate limiting. The separate Overpass six-upstream-attempts-per-minute limit still applies.
+
+`ERP_TRUST_PROXY_HOPS` is optional: unset or 0 leaves Express proxy trust disabled; integers 1–5 enable that number of trusted hops. Behind Render or a VPS reverse proxy, users may share a socket-peer bucket by default. Do not enable proxy trust until the actual proxy topology and forwarded-header handling have been verified; incorrect trust can permit spoofing. No proxy hop count is prescribed for Render.
+
+For example, to increase only the route-library limit, set `ERP_RATE_ROUTES_PER_MINUTE=40` in Render Environment and save/deploy. Keep the defaults initially. No Redis or database is needed.
 
 ## Rest Stop Discovery
 
@@ -66,4 +94,10 @@ Route coordinates are sent to the configured Overpass service. OpenStreetMap dat
 
 ## Security and readiness
 
-Do not expose this scaffold as a production multi-tenant API. ERP account authentication, account-owned route endpoints, authorization guards and production security are not complete. Configure secrets securely, review database TLS verification, migrations, backups, rate limits and deployment controls before public use. Local production startup was user-tested; public deployment has not yet been validated.
+Render serves the built frontend and API on one HTTPS origin when `ERP_RENDER_HOSTED=true`. `ERP_ACCESS_MODE=public` permits anonymous planner access; private mode (the runtime default) requires `ERP_ACCESS_USER` and `ERP_ACCESS_PASSWORD` (at least 24 characters). Ride with GPS routes still require individual OAuth authorization. `/healthz` is the generic hosted readiness probe; `/api/v1/health` reports database status. The database-free response is HTTP 200 with `database: not_configured` and `postgis: null`. The hosted referrer policy is `strict-origin-when-cross-origin` for OpenStreetMap tiles.
+
+This is not a general-purpose multi-tenant route-storage API. Browser workspaces are not server-enforced access control. Keep secrets secure and review proxy trust, database TLS, backups, migrations and operational controls as applicable. See [Render deployment](../../README.md#public-render-deployment) and [frontend workspace guidance](../web/README.md#guest-and-connected-workspaces).
+
+## Optional managed PostgreSQL on Render
+
+The Blueprint does not provision a database. For optional database infrastructure, create a managed PostgreSQL instance in the same region and enable PostGIS with administrative credentials (`CREATE EXTENSION IF NOT EXISTS postgis;`). Create a separate restricted login role with a strong password, no superuser, createdb or createrole privileges, and grant CONNECT on the database, USAGE on public and SELECT on public.spatial_ref_sys for the health check. Review public database and schema privileges before restricting them, especially on a shared database. Use the restricted role's internal connection URL as `DATABASE_URL`; use `DATABASE_SSL=false` only on an appropriately protected private network. The existing TLS option disables certificate verification, so do not use it as a secure external database connection without correcting that configuration. Restrict external database access. Redeploy and check `/api/v1/health` for `database: connected` and `postgis: true`. Remove `DATABASE_URL` and redeploy to disable database use. This infrastructure does not synchronize browser routes.

@@ -38,14 +38,23 @@ export class RideWithGpsController {
     return {connected}
   }
   @Header('Cache-Control','no-store')
+  @Get('identity')
+  async identity(@Req() request: Request,@Res({passthrough:true}) response: Response) {
+    if (!this.rideWithGps.isConnected(request.headers.cookie)) return {account: null}
+    try { return {account: await this.rideWithGps.accountIdentity(request.headers.cookie)} }
+    catch (error) { if (error instanceof UnauthorizedException) { response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()); return {account:null} } throw error }
+  }
+  @Header('Cache-Control','no-store')
   @Get('routes')
   async routes(@Req() request: Request,@Res({passthrough:true}) response: Response,@Query('page') page = '1',@Query('search') search = '',@Query('source') source = 'all',@Query('visibility') visibility = 'all') {
+    await this.rideWithGps.assertWorkspace(request.headers.cookie, typeof request.headers['x-erp-account'] === 'string' ? request.headers['x-erp-account'] : undefined)
     try { return await this.rideWithGps.listRoutes(request.headers.cookie,typeof page === 'string' ? Number(page) : NaN,search,source,visibility) }
     catch (error) { if (error instanceof UnauthorizedException) response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()); throw error }
   }
   @Header('Cache-Control','no-store')
   @Get('routes/:id')
   async route(@Req() request: Request,@Res({passthrough:true}) response: Response,@Param('id') id: string) {
+    await this.rideWithGps.assertWorkspace(request.headers.cookie, typeof request.headers['x-erp-account'] === 'string' ? request.headers['x-erp-account'] : undefined)
     try { return await this.rideWithGps.getRoute(request.headers.cookie,Number(id)) }
     catch (error) { if (error instanceof UnauthorizedException) response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()); throw error }
   }
@@ -54,6 +63,7 @@ export class RideWithGpsController {
   @HttpCode(HttpStatus.OK)
   async disconnect(@Req() request: Request,@Headers('origin') origin: string | undefined,@Headers('x-erp-request') marker: string | undefined,@Res() response: Response) {
     this.rideWithGps.assertTrustedOrigin(origin,marker)
+    await this.rideWithGps.assertWorkspace(request.headers.cookie, typeof request.headers['x-erp-account'] === 'string' ? request.headers['x-erp-account'] : undefined)
     const revoked = await this.rideWithGps.revoke(request.headers.cookie)
     response.setHeader('Set-Cookie',this.rideWithGps.clearSessionCookie())
     return response.json({connected:false,revoked})

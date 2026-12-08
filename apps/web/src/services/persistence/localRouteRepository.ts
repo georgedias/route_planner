@@ -18,6 +18,10 @@ export interface SavedLocalRoute {
 }
 
 export class LocalRouteRepository implements RouteRepository {
+  constructor(private readonly accountId?: string) {
+    if (accountId !== undefined && !/^[1-9][0-9]*$/.test(accountId)) throw new Error('Invalid workspace account.')
+  }
+  private scoped(key: string): string { return this.accountId ? `${key}:rwgps:${this.accountId}` : key }
   private databasePromise?: Promise<IDBDatabase>
 
   async loadActiveRoute(): Promise<RoutePlan | null> {
@@ -86,14 +90,14 @@ export class LocalRouteRepository implements RouteRepository {
       })
     } catch (error) {
       console.warn('IndexedDB could not save the route library; trying browser storage.', error)
-      try { localStorage.setItem(SAVED_ROUTES_STORAGE_KEY, JSON.stringify(routes)) }
+      try { localStorage.setItem(this.scoped(SAVED_ROUTES_STORAGE_KEY), JSON.stringify(routes)) }
       catch { throw new Error('Unable to save routes in this browser. Browser storage may be full.') }
     }
   }
 
   private loadSavedRoutesFallback(): SavedLocalRoute[] {
     try {
-      const value = localStorage.getItem(SAVED_ROUTES_STORAGE_KEY)
+      const value = localStorage.getItem(this.scoped(SAVED_ROUTES_STORAGE_KEY))
       const parsed: unknown = value ? JSON.parse(value) : []
       return Array.isArray(parsed) ? (parsed as SavedLocalRoute[]) : []
     } catch (error) {
@@ -108,7 +112,7 @@ export class LocalRouteRepository implements RouteRepository {
   }
 
   stageActiveRoute(route: RoutePlan): void {
-    try { localStorage.setItem(PENDING_KEY, JSON.stringify(route)) } catch { /* best effort */ }
+    try { localStorage.setItem(this.scoped(PENDING_KEY), JSON.stringify(route)) } catch { /* best effort */ }
   }
 
   async saveActiveRoute(route: RoutePlan): Promise<void> {
@@ -117,7 +121,7 @@ export class LocalRouteRepository implements RouteRepository {
     // Best effort synchronous recovery snapshot, including during pagehide.
     // Large tracks may exceed localStorage; IndexedDB remains the primary store.
     let journaled = false
-    try { localStorage.setItem(PENDING_KEY, serialized); journaled = true } catch { /* IDB may still succeed */ }
+    try { localStorage.setItem(this.scoped(PENDING_KEY), serialized); journaled = true } catch { /* IDB may still succeed */ }
     try {
       if (typeof indexedDB === 'undefined') throw new Error('IndexedDB is unavailable.')
       const database = await this.openDatabase()
@@ -130,20 +134,20 @@ export class LocalRouteRepository implements RouteRepository {
       })
       try {
         // Do not clear a newer recovery snapshot written by another save.
-        if (localStorage.getItem(PENDING_KEY) === serialized) localStorage.removeItem(PENDING_KEY)
-        localStorage.removeItem(LOCAL_STORAGE_KEY)
+        if (localStorage.getItem(this.scoped(PENDING_KEY)) === serialized) localStorage.removeItem(this.scoped(PENDING_KEY))
+        localStorage.removeItem(this.scoped(LOCAL_STORAGE_KEY))
       } catch { /* storage may be unavailable */ }
     } catch (error) {
       console.warn('IndexedDB could not save the route; trying browser storage.', error)
       if (journaled) return
-      try { localStorage.setItem(PENDING_KEY, serialized) }
+      try { localStorage.setItem(this.scoped(PENDING_KEY), serialized) }
       catch { throw new Error('Unable to persist the active route in this browser.') }
     }
   }
 
   private loadFallback(key = LOCAL_STORAGE_KEY): RoutePlan | null {
     try {
-      const value = localStorage.getItem(key)
+      const value = localStorage.getItem(this.scoped(key))
       return value ? (JSON.parse(value) as RoutePlan) : null
     } catch (error) {
       console.warn('Unable to read the browser-storage route backup.', error)
@@ -154,7 +158,7 @@ export class LocalRouteRepository implements RouteRepository {
   private openDatabase(): Promise<IDBDatabase> {
     if (this.databasePromise) return this.databasePromise
     this.databasePromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION)
+      const request = indexedDB.open(this.scoped(DATABASE_NAME), DATABASE_VERSION)
       request.onupgradeneeded = () => {
         const database = request.result
         if (!database.objectStoreNames.contains(STORE_NAME)) database.createObjectStore(STORE_NAME)

@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: endurance-route-planner
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./deployment/render/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ERP_RENDER_HOSTED
+        value: "true"
+      - key: ERP_ACCESS_MODE
+        value: public
+      - key: ERP_ACCESS_USER
+        value: erp
+      - key: ERP_ACCESS_PASSWORD
+        generateValue: true
+      - key: WEB_ORIGIN
+        sync: false
+      - key: RWGPS_RETURN_URL
+        sync: false
+      - key: RWGPS_REDIRECT_URI
+        sync: false
+      - key: DATABASE_SSL
+        value: "false"

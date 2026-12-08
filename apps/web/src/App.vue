@@ -46,7 +46,54 @@
   const helpOpen = ref(false)
   const myRoutesOpen = ref(false)
   const rideWithGpsOpen = ref(false)
-  const rwgpsConnected = ref(false)
+  const workspaceAccount = inject<import('./services/workspace').WorkspaceAccount | null>('erp-workspace-account', null)
+  const workspaceUnavailable = inject<boolean>('erp-workspace-unavailable', false)
+  const flushWorkspace = inject<() => Promise<void>>('erp-workspace-flush', async () => {})
+  const rwgpsConnected = ref(!!workspaceAccount)
+  const privacyOpen = ref(false)
+  async function reloadWorkspace() {
+    try { await flushWorkspace(); window.location.reload() }
+    catch { store.setNotice('Unable to save workspace. Export your route before reloading.') }
+  }
+  const workspaceProfile = ref<HTMLDetailsElement | null>(null)
+  const workspaceInitials = computed(() => {
+    const words = (workspaceAccount?.name || 'Guest').trim().split(/\s+/).filter(Boolean)
+    return (words.length > 1 ? Array.from(words[0])[0] + Array.from(words[words.length - 1])[0] : Array.from(words[0] || 'Guest')[0]).toUpperCase()
+  })
+  const copyGuestOpen = ref(false)
+  const copyGuestCancel = ref<HTMLButtonElement | null>(null)
+  function openCopyGuestRoutes() {
+    if (!workspaceAccount || copyingGuest.value) return
+    if (workspaceProfile.value) workspaceProfile.value.open = false
+    copyGuestOpen.value = true
+    void nextTick().then(() => copyGuestCancel.value?.focus())
+  }
+  function cycleCopyGuestFocus(event: KeyboardEvent) {
+    const buttons = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    buttons[(index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus()
+  }
+  function cancelCopyGuestRoutes() {
+    copyGuestOpen.value = false
+    void nextTick().then(() => workspaceProfile.value?.querySelector('summary')?.focus())
+  }
+  const copyingGuest = ref(false)
+  async function copyGuestRoutes() {
+    if (!workspaceAccount || copyingGuest.value) return
+    if (!copyGuestOpen.value) return
+    cancelCopyGuestRoutes()
+    copyingGuest.value = true
+    try {
+      const guest = new LocalRouteRepository()
+      const routes = await guest.listSavedRoutes()
+      const active = await guest.loadActiveRoute()
+      for (const entry of routes) await localRouteRepository.saveToLibrary(entry.route)
+      if (active) await localRouteRepository.saveToLibrary(active)
+      store.setNotice('Guest routes copied into your account library.')
+      await refreshSavedRoutes()
+    } catch { store.setNotice('Guest copy incomplete. Original guest routes are preserved.') }
+    finally { copyingGuest.value = false }
+  }
   const rwgpsLoading = ref(false)
   const rwgpsImportingId = ref<number | null>(null)
   const rwgpsError = ref('')
@@ -111,7 +158,7 @@
   const pendingRenameRoute = ref<{ entry: SavedLocalRoute; name: string } | null>(null)
   const renamingSavedRoute = ref(false)
   const renameSavedRouteError = ref('')
-  const localRouteRepository = new LocalRouteRepository()
+  const localRouteRepository = inject<LocalRouteRepository>('erp-workspace-repository', new LocalRouteRepository())
   const printSetupOpen = ref(false)
   const includePrintSheetName = ref(false)
   const printSheetName = ref(store.route.name)
@@ -177,8 +224,10 @@
   const speedLabel = computed(() => (store.route.distanceUnit === 'mi' ? 'mph' : 'km/h'))
   // Convert canonical kilometre values only when presenting them in the UI.
   const displayDistance = (km: number, digits = 1) => store.fromKm(km).toFixed(digits)
-  const formatDuration = (mins: number) =>
-    `${Math.floor(Math.max(0, mins) / 60)}h ${Math.round(Math.max(0, mins) % 60)}m`
+  const formatDuration = (mins: number) => {
+    const totalMinutes = Math.round(Math.max(0, mins))
+    return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`
+  }
   const formatClock = (elapsedMinutes: number) => {
     const [startHour, startMinute] = store.route.startTime.split(':').map(Number)
     const total = Math.round(startHour * 60 + startMinute + elapsedMinutes)
@@ -261,7 +310,7 @@
   }
 
   // Make a request to the Ride with GPS integration API, handling JSON parsing and error reporting.
-  const rwgpsRequest = createRwgpsClient(API_BASE_URL, () => {
+  const rawRwgpsRequest = createRwgpsClient(API_BASE_URL, () => {
     rwgpsConnected.value = false
     rwgpsRoutes.value = []
     rwgpsNotice.value = ''
@@ -271,6 +320,13 @@
     rwgpsPage.value = 1
     rwgpsPageCount.value = 1
   })
+
+  const rwgpsRequest = <T,>(path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers)
+    if (workspaceAccount) headers.set('x-erp-account', workspaceAccount.id)
+    if ((path.startsWith('/routes') || path === '/disconnect') && (!workspaceAccount || !rwgpsConnected.value)) return Promise.reject(new Error('Reload ERP or connect your account first.'))
+    return rawRwgpsRequest<T>(path, {...init, headers})
+  }
 
   // Open the Ride with GPS integration panel, checking the connection status and loading saved routes if connected.
   async function openRideWithGps() {
@@ -287,9 +343,12 @@
       else rwgpsError.value = 'Ride with GPS authorization was not completed.'
     }
     try {
-      const status = await rwgpsRequest<{ connected: boolean }>('/status')
-      rwgpsConnected.value = status.connected
-      if (status.connected) await loadRideWithGpsRoutes(1)
+      const status = await rwgpsRequest<{ account: {id: string} | null }>('/identity')
+      if ((status.account?.id ?? null) !== (workspaceAccount?.id ?? null)) {
+        await flushWorkspace(); window.location.reload(); return
+      }
+      rwgpsConnected.value = !!status.account
+      if (status.account) await loadRideWithGpsRoutes(1)
       else { rwgpsRoutes.value = []; rwgpsNotice.value = '' }
     } catch (error) {
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to check Ride with GPS connection.'
@@ -301,6 +360,7 @@
     rwgpsLoading.value = true
     rwgpsError.value = ''
     try {
+      await flushWorkspace()
       const result = await rwgpsRequest<{ authorizationUrl: string }>('/connect')
       window.location.assign(result.authorizationUrl)
     } catch (error) {
@@ -314,9 +374,11 @@
     rwgpsLoading.value = true
     try {
       rwgpsError.value = ''; rwgpsNotice.value = ''
+      await flushWorkspace()
       const result = await rwgpsRequest<{ connected: boolean; revoked: boolean }>('/disconnect', { method: 'POST', headers: { 'x-erp-request': '1' } })
       rwgpsConnected.value = false
       rwgpsRoutes.value = []
+      window.location.reload()
       rwgpsNotice.value = result.revoked ? 'Ride with GPS account disconnected.' : 'Local session cleared. Provider token revocation was not confirmed.'
     } catch (error) {
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to disconnect Ride with GPS.'
@@ -1244,6 +1306,22 @@
 
 <template>
   <div class="app-shell">
+    <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
+    <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
+      <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
+        <div class="modal-heading">
+          <div><span class="section-label">MY ROUTES</span><h2 id="copy-guest-title">Copy Guest Routes?</h2><p>Copy the guest saved routes and active route into your connected account library.</p></div>
+          <button class="modal-close" aria-label="Close copy guest routes dialog" @click="cancelCopyGuestRoutes">×</button>
+        </div>
+        <div class="confirmation-details"><p><strong>Destination:</strong> {{ workspaceAccount?.name }} · My Routes</p><p>Original guest routes will remain available in Guest.</p></div>
+        <p id="copy-guest-note" class="confirmation-note">Copying again may create duplicate saved routes.</p>
+        <div class="modal-actions">
+          <button ref="copyGuestCancel" class="secondary-btn" @click="cancelCopyGuestRoutes">Cancel</button>
+          <button class="primary-btn" @click="copyGuestRoutes">Copy Routes</button>
+        </div>
+      </section>
+    </div>
+    <div v-if="privacyOpen" class="modal-backdrop" @click.self="privacyOpen = false" @keydown.esc="privacyOpen = false"><section class="confirmation-modal panel" role="dialog" aria-modal="true" aria-label="Privacy notice"><h2>ERP privacy notice</h2><p>Ride with GPS handles your login. ERP uses shared application credentials on the server and an encrypted HTTP-only session cookie to access authorized routes. ERP does not collect your Ride with GPS password.</p><p>Active and saved routes are stored in this browser, separately by account or Guest. Disconnecting does not delete these routes. Browser storage is not encrypted by ERP; use separate browser profiles on shared computers. Export routes before clearing site data.</p><p>Map tiles are requested from OpenStreetMap; rest stop discovery sends location queries to the backend and its upstream services. Hosting and upstream services may process IP addresses and request metadata. No server route database is required.</p><button class="primary-btn" @click="privacyOpen = false">Close</button></section></div>
     <div v-if="demoWarningOpen" class="modal-backdrop" @click.self="cancelDemoRoute" @keydown.esc.stop="cancelDemoRoute" tabindex="-1">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="demo-warning-title" aria-describedby="demo-warning-note">
         <div class="modal-heading">
@@ -1375,7 +1453,7 @@
         <span class="mode-pill">{{
           APPLICATION_MODE === 'local' ? 'LOCAL MODE' : 'HOSTED MODE'
         }}</span
-        ><span class="avatar">GP</span><span>Planner</span><span>⌄</span>
+        ><details ref="workspaceProfile" class="workspace-profile"><summary><span class="avatar" aria-hidden="true">{{ workspaceInitials }}</span><span class="workspace-profile-label"><strong>{{ workspaceAccount?.name || 'Guest' }}</strong><small :class="{ 'workspace-connected': rwgpsConnected }">{{ rwgpsConnected ? 'Connected' : workspaceAccount ? 'Reconnect required' : 'Guest workspace' }}</small></span><span class="workspace-chevron" aria-hidden="true"></span></summary><div class="workspace-menu panel"><button class="secondary-btn" @click="openRideWithGps">{{ workspaceAccount ? 'Ride with GPS account' : 'Connect to Ride with GPS' }}</button><button class="secondary-btn" @click="openMyRoutes">My Routes</button><button v-if="workspaceAccount" class="secondary-btn" :disabled="copyingGuest" @click="openCopyGuestRoutes">Copy guest routes</button><button v-if="rwgpsConnected" class="danger-btn" :disabled="rwgpsLoading || rwgpsImportingId !== null" @click="disconnectRideWithGps">Disconnect</button><button class="secondary-btn" @click="privacyOpen = true">Privacy notice</button><button v-if="workspaceUnavailable || (workspaceAccount && !rwgpsConnected)" class="secondary-btn" @click="reloadWorkspace()">Reload workspace</button></div></details>
       </div>
     </header>
     <main v-if="settingsOpen" class="settings-page">
@@ -1513,8 +1591,8 @@
         </div>
         <div v-else>
           <div class="saved-routes-toolbar">
-            <h2>Your Ride with GPS routes</h2>
-            <div class="rwgps-toolbar-actions"><button class="secondary-btn" :disabled="rwgpsLoading" @click="loadRideWithGpsRoutes(rwgpsPage)">↻ Refresh</button><button class="danger-btn" :disabled="rwgpsLoading" @click="disconnectRideWithGps">Disconnect</button></div>
+            <h2>{{ workspaceAccount?.name }} — Ride with GPS routes</h2>
+            <div class="rwgps-toolbar-actions"><button class="secondary-btn" :disabled="rwgpsLoading" @click="loadRideWithGpsRoutes(rwgpsPage)">↻ Refresh</button><button class="danger-btn" :disabled="rwgpsLoading || rwgpsImportingId !== null" @click="disconnectRideWithGps">Disconnect</button></div>
           </div>
           <div class="rwgps-search">
             <label>Source <select v-model="rwgpsSource" :disabled="rwgpsLoading" @change="rwgpsVisibility = 'all'; loadRideWithGpsRoutes(1)"><option value="all">All routes</option><option value="account">Account</option><option value="pinned">Pinned</option></select></label>

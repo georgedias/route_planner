@@ -1236,6 +1236,16 @@ td:first-child {
 .rwgps-success { margin: 12px 0; padding: 10px 12px; color: #a8e8c8; background: #12332d; border: 1px solid #326c5b; border-radius: 6px; font-size: 11px; }
 
 .workspace-profile { position: relative; }
-.workspace-profile summary { cursor: pointer; }
+.workspace-profile summary { cursor: pointer; display: flex; align-items: center; gap: 8px; list-style: none; padding: 4px 6px; border-radius: 6px; }
+.workspace-profile summary::-webkit-details-marker { display: none; }
+.workspace-profile summary::marker { content: ''; }
+.workspace-profile summary:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+.workspace-profile summary .avatar { flex: 0 0 29px; }
+.workspace-profile-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.workspace-profile-label strong { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-profile-label small { font-size: 10px; color: #a9bbce; white-space: nowrap; }
+.workspace-profile-label .workspace-connected { color: #8de0bb; }
+.workspace-chevron { width: 7px; height: 7px; flex: 0 0 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); margin: -3px 3px 0; }
+.workspace-profile[open] .workspace-chevron { transform: rotate(225deg); margin-top: 3px; }
 .workspace-menu { position: absolute; right: 0; top: 100%; z-index: 1000; display: grid; gap: 8px; padding: 12px; min-width: 220px; }
 .workspace-warning { padding: 8px; background: #fff3cd; color: #513b00; }

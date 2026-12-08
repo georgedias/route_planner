@@ -55,10 +55,33 @@
     try { await flushWorkspace(); window.location.reload() }
     catch { store.setNotice('Unable to save workspace. Export your route before reloading.') }
   }
+  const workspaceProfile = ref<HTMLDetailsElement | null>(null)
+  const workspaceInitials = computed(() => {
+    const words = (workspaceAccount?.name || 'Guest').trim().split(/\s+/).filter(Boolean)
+    return (words.length > 1 ? Array.from(words[0])[0] + Array.from(words[words.length - 1])[0] : Array.from(words[0] || 'Guest')[0]).toUpperCase()
+  })
+  const copyGuestOpen = ref(false)
+  const copyGuestCancel = ref<HTMLButtonElement | null>(null)
+  function openCopyGuestRoutes() {
+    if (!workspaceAccount || copyingGuest.value) return
+    if (workspaceProfile.value) workspaceProfile.value.open = false
+    copyGuestOpen.value = true
+    void nextTick().then(() => copyGuestCancel.value?.focus())
+  }
+  function cycleCopyGuestFocus(event: KeyboardEvent) {
+    const buttons = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    buttons[(index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus()
+  }
+  function cancelCopyGuestRoutes() {
+    copyGuestOpen.value = false
+    void nextTick().then(() => workspaceProfile.value?.querySelector('summary')?.focus())
+  }
   const copyingGuest = ref(false)
   async function copyGuestRoutes() {
     if (!workspaceAccount || copyingGuest.value) return
-    if (!window.confirm('Copy guest saved routes and the guest active route into this account library? Originals will remain in Guest.')) return
+    if (!copyGuestOpen.value) return
+    cancelCopyGuestRoutes()
     copyingGuest.value = true
     try {
       const guest = new LocalRouteRepository()
@@ -1284,6 +1307,20 @@
 <template>
   <div class="app-shell">
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
+    <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
+      <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
+        <div class="modal-heading">
+          <div><span class="section-label">MY ROUTES</span><h2 id="copy-guest-title">Copy Guest Routes?</h2><p>Copy the guest saved routes and active route into your connected account library.</p></div>
+          <button class="modal-close" aria-label="Close copy guest routes dialog" @click="cancelCopyGuestRoutes">×</button>
+        </div>
+        <div class="confirmation-details"><p><strong>Destination:</strong> {{ workspaceAccount?.name }} · My Routes</p><p>Original guest routes will remain available in Guest.</p></div>
+        <p id="copy-guest-note" class="confirmation-note">Copying again may create duplicate saved routes.</p>
+        <div class="modal-actions">
+          <button ref="copyGuestCancel" class="secondary-btn" @click="cancelCopyGuestRoutes">Cancel</button>
+          <button class="primary-btn" @click="copyGuestRoutes">Copy Routes</button>
+        </div>
+      </section>
+    </div>
     <div v-if="privacyOpen" class="modal-backdrop" @click.self="privacyOpen = false" @keydown.esc="privacyOpen = false"><section class="confirmation-modal panel" role="dialog" aria-modal="true" aria-label="Privacy notice"><h2>ERP privacy notice</h2><p>Ride with GPS handles your login. ERP uses shared application credentials on the server and an encrypted HTTP-only session cookie to access authorized routes. ERP does not collect your Ride with GPS password.</p><p>Active and saved routes are stored in this browser, separately by account or Guest. Disconnecting does not delete these routes. Browser storage is not encrypted by ERP; use separate browser profiles on shared computers. Export routes before clearing site data.</p><p>Map tiles are requested from OpenStreetMap; rest stop discovery sends location queries to the backend and its upstream services. Hosting and upstream services may process IP addresses and request metadata. No server route database is required.</p><button class="primary-btn" @click="privacyOpen = false">Close</button></section></div>
     <div v-if="demoWarningOpen" class="modal-backdrop" @click.self="cancelDemoRoute" @keydown.esc.stop="cancelDemoRoute" tabindex="-1">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="demo-warning-title" aria-describedby="demo-warning-note">
@@ -1416,7 +1453,7 @@
         <span class="mode-pill">{{
           APPLICATION_MODE === 'local' ? 'LOCAL MODE' : 'HOSTED MODE'
         }}</span
-        ><details class="workspace-profile"><summary><span class="avatar">{{ workspaceAccount ? workspaceAccount.name.slice(0, 2).toUpperCase() : 'G' }}</span> {{ workspaceAccount?.name || 'Guest' }} · {{ rwgpsConnected ? 'Connected' : workspaceAccount ? 'Reconnect required' : 'Guest workspace' }}</summary><div class="workspace-menu panel"><button class="secondary-btn" @click="openRideWithGps">{{ workspaceAccount ? 'Ride with GPS account' : 'Connect to Ride with GPS' }}</button><button class="secondary-btn" @click="openMyRoutes">My Routes</button><button v-if="workspaceAccount" class="secondary-btn" :disabled="copyingGuest" @click="copyGuestRoutes">Copy guest routes</button><button v-if="rwgpsConnected" class="danger-btn" :disabled="rwgpsLoading || rwgpsImportingId !== null" @click="disconnectRideWithGps">Disconnect</button><button class="secondary-btn" @click="privacyOpen = true">Privacy notice</button><button v-if="workspaceUnavailable || (workspaceAccount && !rwgpsConnected)" class="secondary-btn" @click="reloadWorkspace()">Reload workspace</button></div></details>
+        ><details ref="workspaceProfile" class="workspace-profile"><summary><span class="avatar" aria-hidden="true">{{ workspaceInitials }}</span><span class="workspace-profile-label"><strong>{{ workspaceAccount?.name || 'Guest' }}</strong><small :class="{ 'workspace-connected': rwgpsConnected }">{{ rwgpsConnected ? 'Connected' : workspaceAccount ? 'Reconnect required' : 'Guest workspace' }}</small></span><span class="workspace-chevron" aria-hidden="true"></span></summary><div class="workspace-menu panel"><button class="secondary-btn" @click="openRideWithGps">{{ workspaceAccount ? 'Ride with GPS account' : 'Connect to Ride with GPS' }}</button><button class="secondary-btn" @click="openMyRoutes">My Routes</button><button v-if="workspaceAccount" class="secondary-btn" :disabled="copyingGuest" @click="openCopyGuestRoutes">Copy guest routes</button><button v-if="rwgpsConnected" class="danger-btn" :disabled="rwgpsLoading || rwgpsImportingId !== null" @click="disconnectRideWithGps">Disconnect</button><button class="secondary-btn" @click="privacyOpen = true">Privacy notice</button><button v-if="workspaceUnavailable || (workspaceAccount && !rwgpsConnected)" class="secondary-btn" @click="reloadWorkspace()">Reload workspace</button></div></details>
       </div>
     </header>
     <main v-if="settingsOpen" class="settings-page">

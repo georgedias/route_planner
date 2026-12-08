@@ -116,6 +116,17 @@ export class RideWithGpsService {
     if (!session) throw new UnauthorizedException('Connect your Ride with GPS account first.')
     return {'x-rwgps-api-key':this.required('RWGPS_API_KEY'),authorization:`Bearer ${session.token}`,accept:'application/json'}
   }
+  async accountIdentity(header?: string): Promise<{ id: string; name: string }> {
+    const body = await this.upstream(`${ORIGIN}/api/v1/users/current.json`, {headers: this.headers(header)})
+    const user = body.user as Record<string, unknown> | undefined
+    if (!user || !Number.isSafeInteger(user.id) || Number(user.id) <= 0) throw new BadGatewayException('Invalid Ride with GPS account identity.')
+    const name = [user.name, user.display_name, [user.first_name, user.last_name].filter(v => typeof v === 'string').join(' ')].find(v => typeof v === 'string' && v.trim())
+    return {id: String(user.id), name: typeof name === 'string' ? name.trim().slice(0, 160) : `Ride with GPS #${user.id}`}
+  }
+  async assertWorkspace(header: string | undefined, expected: string | undefined) {
+    if (expected === undefined) return // compatibility with existing API clients
+    if ((await this.accountIdentity(header)).id !== expected) throw new UnauthorizedException('Account changed. Reload ERP to switch workspaces.')
+  }
   async listRoutes(header: string | undefined, page: number, search: string, source = 'all', visibility = 'all') {
     if (!Number.isSafeInteger(page) || page < 1 || typeof search !== 'string' || search.length > 200 || !['all','account','pinned'].includes(source) || typeof visibility !== 'string' || !/^[a-z_]{1,40}$/.test(visibility)) throw new BadRequestException('Invalid route library filters.')
     const headers = this.headers(header)

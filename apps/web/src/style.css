@@ -1234,3 +1234,8 @@ td:first-child {
 .rwgps-pagination { justify-content: center; margin-top: 18px; color: #a9bbce; font-size: 11px; }
 @media (max-width: 680px) { .rwgps-toolbar-actions { flex-wrap: wrap; justify-content: flex-end; } .rwgps-search { align-items: stretch; } }
 .rwgps-success { margin: 12px 0; padding: 10px 12px; color: #a8e8c8; background: #12332d; border: 1px solid #326c5b; border-radius: 6px; font-size: 11px; }
+
+.workspace-profile { position: relative; }
+.workspace-profile summary { cursor: pointer; }
+.workspace-menu { position: absolute; right: 0; top: 100%; z-index: 1000; display: grid; gap: 8px; padding: 12px; min-width: 220px; }
+.workspace-warning { padding: 8px; background: #fff3cd; color: #513b00; }

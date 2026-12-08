@@ -5,6 +5,7 @@ import { NestExpressApplication } from '@nestjs/platform-express'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { Request, Response, NextFunction } from 'express'
+import { createApiRateLimiter } from './rate-limit'
 import { AppModule } from './app.module'
 
 async function bootstrap() {
@@ -58,6 +59,10 @@ async function bootstrap() {
 
   app.setGlobalPrefix('api/v1')
   app.enableCors({ origin: webOrigin.split(',').map((origin) => origin.trim()), credentials: true })
+  // Trust proxy hops only when explicitly configured for the deployment topology.
+  const hops = Number(process.env.ERP_TRUST_PROXY_HOPS || 0)
+  if (Number.isSafeInteger(hops) && hops > 0 && hops <= 5) app.set('trust proxy', hops)
+  app.use(createApiRateLimiter())
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }))
   const port = Number(process.env.PORT || 3000)
   await app.listen(port, '0.0.0.0')

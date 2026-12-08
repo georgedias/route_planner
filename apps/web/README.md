@@ -27,6 +27,12 @@ For the Windows hosted production smoke test, use `scripts\build-local-productio
 
 Import GPX or TCX routes, retain original waypoint names, and plan in miles or kilometres. Target distance is editable independently of geometry. The Pinia route store (`src/stores/routeStore.ts`) performs route scheduling using canonical kilometres and km/h; shared types are in `packages/shared/src/route.ts`. Overall and per-segment speed modes are supported. GPX export preserves planner metadata for round-trip restoration. Browser persistence uses IndexedDB with localStorage fallback and is scoped to the browser profile and origin.
 
+## Guest and connected workspaces
+
+The profile menu shows Guest or the authenticated Ride with GPS display name. Connect using your own provider login; developer credentials are shared server-side. Existing guest routes retain their original storage keys. Each connected account has a separate active route and My Routes library keyed by its authenticated numeric account ID. Connect/disconnect saves the current workspace and reloads the page to select the appropriate workspace. Copy guest routes explicitly from the profile menu; the guest active route and saved library are copied as new saved entries, and repeated copying may create duplicates. Disconnect does not delete local routes.
+
+At startup ERP attempts to resolve account identity before restoring the workspace. If identity lookup fails, it loads Guest and displays a warning; reload to retry. Open tabs retain their original workspace until reload. Settings remain browser-wide. Storage is scoped to origin and browser profile, is not encrypted by ERP, and is not a security boundary. Use separate browser profiles on shared computers; export important routes before clearing site data. No cross-device synchronization or server route storage is implemented. The profile menu includes a privacy notice explaining cookies, browser storage and upstream map/discovery requests.
+
 ## Checkpoint editor
 
 | Entry method | Default name | Type editable | Initial distance |
@@ -55,4 +61,4 @@ Proximity conflicts offer Cancel, Edit Location and Replace Existing Checkpoint.
 - Verify browser persistence, GPX round-trip and Austin demo rendering.
 - Run development and local production hosted smoke tests.
 
-The checkpoint refinement passed all 25 user-reported acceptance tests on December 3, 2026, including both hosted local modes. The broader regression checklist above is guidance for future changes, not a claim that every import or integration scenario was retested in that revision. Hosted OAuth, Overpass and route rebuilding validation remain future milestones.
+The checkpoint refinement passed all 25 user-reported acceptance tests on December 3, 2026, including both hosted local modes. The broader regression checklist above is guidance for future changes, not a claim that every import or integration scenario was retested in that revision. Public Render access, map rendering and duration formatting were reported working before the multi-user update. Verify connected identity, guest/account restoration and independent accounts after applying that update; hosted Overpass and optional rerouting are not independently confirmed.

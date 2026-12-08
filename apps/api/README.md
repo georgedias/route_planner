@@ -1,5 +1,8 @@
 # ERP API workspace
 
+**Release version: 1.0.0 — Initial Public Cloud Release.** Phase IV-D production acceptance was reported complete on December 7, 2026. The release tag is created after the final release build and deployment check.
+
+
 NestJS REST API for Endurance Route Planner. The API supports health checks, import-only Ride with GPS OAuth and OpenStreetMap rest stop discovery. PostgreSQL/PostGIS is optional. See the [repository README](../../README.md) for the frontend and local production workflow.
 
 ## Development
@@ -46,7 +49,7 @@ The integration is import-only. Configure the following on the secure API host:
 
 Generate the last two independently using `openssl rand -base64 32`. Keep all secrets out of frontend environment variables and source control. Register the exact callback URI with Ride with GPS. Set `WEB_ORIGIN` to the exact frontend origin(s), comma-separated if needed. Serve deployed services over HTTPS, preferably on same-site frontend and API domains.
 
-The API handles OAuth token exchange and read-only route listing/detail retrieval; the browser receives an encrypted HttpOnly session cookie. No route writes or synchronization are supported. This integration does not provide ERP account authentication or hosted route persistence. One registered OAuth client serves all users; individual users authorize their own Ride with GPS accounts, not their own developer credentials. The public Render deployment and database-disabled health response were confirmed on December 7, 2026, before the multi-user update. Multi-user production acceptance is not established by that health check.
+The API handles OAuth token exchange and read-only route listing/detail retrieval; the browser receives an encrypted HttpOnly session cookie. No route writes or synchronization are supported. This integration does not provide ERP account authentication or hosted route persistence. One registered OAuth client serves all users; individual users authorize their own Ride with GPS accounts, not their own developer credentials. The public Render deployment and database-disabled health response were confirmed on December 7, 2026, before the multi-user update. The subsequent five multi-user production acceptance checks passed by user report on December 7, 2026.
 
 ### Account identity and workspace checks
 

@@ -1,5 +1,8 @@
 # Endurance Route Planner (ERP)
 
+**Release version: 1.0.0 — Initial Public Cloud Release.** Phase IV-D production acceptance was reported complete on December 7, 2026. The release tag is created after the final release build and deployment check.
+
+
 A Vue 3 and TypeScript application for planning endurance cycling routes, checkpoint schedules, riding speeds and stops. The npm-workspaces monorepo includes a NestJS API for integrations and optional PostgreSQL/PostGIS infrastructure. Route planning calculations remain in the frontend.
 
 ## Current capabilities
@@ -87,7 +90,7 @@ The migration command uses shell input redirection (CMD or a POSIX shell). PostG
 
 The initial public deployment is at https://endurance-route-planner.onrender.com/ on branch `deployment/render`. The Render Dockerfile builds both workspaces with hosted mode and a same-origin `/api/v1` base URL. Keep `ERP_RENDER_HOSTED=true`, `ERP_ACCESS_MODE=public`, `NODE_ENV=production` and the existing OAuth secrets in Render. Set `WEB_ORIGIN` to the public origin, `RWGPS_RETURN_URL` to the homepage with trailing slash, and register `RWGPS_REDIRECT_URI=https://endurance-route-planner.onrender.com/api/v1/integrations/ridewithgps/callback`. Leave `DATABASE_URL` unset for database-free operation. Optional rate-limit overrides and proxy trust are documented in the [API README](apps/api/README.md).
 
-Render uses `/healthz` for readiness. The public `/api/v1/health` returned HTTP 200 with `database: not_configured` and `postgis: null` on December 7, 2026. The corrected OpenStreetMap referrer policy was confirmed in that response. Retain MapLibre/OpenStreetMap for light use subject to the tile usage policy; consider a configurable provider such as MapTiler if traffic grows. See the [API configuration and security guidance](apps/api/README.md) and [frontend workspace guidance](apps/web/README.md). The multi-user update requires its own targeted acceptance; v1.0.0 is not yet established.
+Render uses `/healthz` for readiness. The public `/api/v1/health` returned HTTP 200 with `database: not_configured` and `postgis: null` on December 7, 2026. The corrected OpenStreetMap referrer policy was confirmed in that response. Retain MapLibre/OpenStreetMap for light use subject to the tile usage policy; consider a configurable provider such as MapTiler if traffic grows. See the [API configuration and security guidance](apps/api/README.md) and [frontend workspace guidance](apps/web/README.md). The five multi-user production acceptance checks and four profile UI refinement checks passed by user report on December 7, 2026.
 
 ### Deploy or update on Render
 
@@ -102,7 +105,7 @@ The VPS deployment is independent of Render; do not set `ERP_RENDER_HOSTED=true`
 
 ### Multi-user deployment acceptance
 
-After applying the multi-user source update, verify the original guest route and library, connect and confirm the account name, import and save a route, disconnect and verify guest restoration, then reconnect and verify account restoration. Use a second browser profile/account to check separation. Confirm the map and health endpoint still work. No new mandatory environment variables or dependencies are introduced.
+All five production acceptance checks passed by user report on December 7, 2026: guest preservation, OAuth identity/import/save, disconnect/reconnect restoration, independent accounts, and map/health. All four profile UI checks also passed: themed copy dialog, cancellation, preservation of originals and profile alignment. No new mandatory environment variables or dependencies are introduced.
 
 ## Local production testing (Windows CMD)
 
@@ -203,7 +206,7 @@ The NestJS API handles OAuth and read-only route listing/detail retrieval. The b
 
 The route library combines account and pinned routes, deduplicates by route ID, and supports source and visibility filters, name search and pagination. Direct import accepts a standard HTTPS Ride with GPS route URL or numeric ID, including accessible routes discovered through Explore without pinning first. Members-only routes require provider authorization. Partial retrieval warnings indicate potentially incomplete results. The user verified 23 routes (4 account, 19 pinned; 15 public, 8 Members) after the RWGPS-013 correction. Subsequent frontend functional acceptance confirmed route library and import behavior.
 
-Register an OAuth client with an exact callback URI and configure `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY` and `RWGPS_STATE_SECRET` on the API host. Generate two independent secrets using `openssl rand -base64 32`. Set exact allowed frontend origins and use HTTPS for deployment. Prefer same-site frontend and API domains for credentialed cookie requests. See the API README for additional details. Local development and production hosted OAuth workflows passed user testing. Automated OAuth security and frontend workflow tests passed on the earlier baseline. Public HTTPS deployment is operational as reported; multi-user OAuth acceptance remains to be confirmed.
+Register an OAuth client with an exact callback URI and configure `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY` and `RWGPS_STATE_SECRET` on the API host. Generate two independent secrets using `openssl rand -base64 32`. Set exact allowed frontend origins and use HTTPS for deployment. Prefer same-site frontend and API domains for credentialed cookie requests. See the API README for additional details. Local development and production hosted OAuth workflows passed user testing. Automated OAuth security and frontend workflow tests passed on the earlier baseline. Public HTTPS deployment and multi-user OAuth acceptance were confirmed by the user on December 7, 2026.
 
 ## Guest and connected workspaces
 
@@ -227,8 +230,12 @@ Build the API container from the repository root with `docker build -f apps/api/
 
 The checkpoint refinement passed all 25 user-reported local acceptance tests, including development and production hosted modes, checkpoint creation and replacement, validation cleanup, map fitting and the Austin demo. This is local validation, not certification of public deployment.
 
-Current milestone: Phase IV-D.3/D.4 multi-user acceptance, followed by Phase IV-E v1.0.0 release preparation. Phase III remains closed.
+Current milestone: Phase IV-E, v1.0.0 release preparation. Phases I–IV-D are complete by user acceptance. Phase V covers maintenance and future enhancements.
 
 ## Active route persistence (Phase III-D.2c.1a)
 
-Both local and hosted modes restore the browser working route before mounting and autosave changes independently of My Routes. Use Load Demo route in the planner footer to replace the working route after confirmation. Storage is scoped to browser profile, origin and guest or connected account workspace; it is not hosted account storage. Export important work before clearing browser data. IndexedDB is primary; a best-effort synchronous recovery snapshot is used during saves. Very large routes may exceed localStorage quota; allow time for IndexedDB commits before closing. Concurrent tabs are not coordinated. Run `npm run test:persistence` (14 tests), `npm run verify` (157 expected tests), and `npm run test:report`. The 157-test count refers to the earlier accepted baseline. Actual IndexedDB account switching and hosted multi-user behavior remain targeted manual acceptance tasks.
+Both local and hosted modes restore the browser working route before mounting and autosave changes independently of My Routes. Use Load Demo route in the planner footer to replace the working route after confirmation. Storage is scoped to browser profile, origin and guest or connected account workspace; it is not hosted account storage. Export important work before clearing browser data. IndexedDB is primary; a best-effort synchronous recovery snapshot is used during saves. Very large routes may exceed localStorage quota; allow time for IndexedDB commits before closing. Concurrent tabs are not coordinated. Run `npm run test:persistence` (14 tests), `npm run verify` (157 expected tests), and `npm run test:report`. The 157-test count refers to the earlier accepted baseline. Hosted guest/account restoration and independent account behavior passed user-reported production acceptance; internal IndexedDB behavior was not independently instrumented.
+
+## Release hosting budget
+
+The Render Blueprint specifies `plan: 0.5c-512mb` (target base compute $7/month), one web service and no provisioned database. Actual dashboard billing, workspace fees and usage charges must be checked separately.

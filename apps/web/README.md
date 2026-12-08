@@ -1,5 +1,8 @@
 # ERP frontend workspace
 
+**Release version: 1.0.0 — Initial Public Cloud Release.** Phase IV-D production acceptance was reported complete on December 7, 2026. The release tag is created after the final release build and deployment check.
+
+
 Vue 3, TypeScript, Vite, Pinia and MapLibre GL frontend for Endurance Route Planner. See the [repository README](../../README.md) for installation, API startup and deployment status.
 
 ## Run and build
@@ -61,4 +64,6 @@ Proximity conflicts offer Cancel, Edit Location and Replace Existing Checkpoint.
 - Verify browser persistence, GPX round-trip and Austin demo rendering.
 - Run development and local production hosted smoke tests.
 
-The checkpoint refinement passed all 25 user-reported acceptance tests on December 3, 2026, including both hosted local modes. The broader regression checklist above is guidance for future changes, not a claim that every import or integration scenario was retested in that revision. Public Render access, map rendering and duration formatting were reported working before the multi-user update. Verify connected identity, guest/account restoration and independent accounts after applying that update; hosted Overpass and optional rerouting are not independently confirmed.
+The checkpoint refinement passed all 25 user-reported acceptance tests on December 3, 2026, including both hosted local modes. The broader regression checklist above is guidance for future changes, not a claim that every import or integration scenario was retested in that revision. Public Render access, map rendering and duration formatting were reported working before the multi-user update. Connected identity, guest/account restoration and independent accounts passed user-reported production acceptance on December 7, 2026. Hosted Overpass and optional rerouting are not independently confirmed.
+
+The profile avatar uses display-name initials. The Copy Guest Routes action opens an application-themed confirmation modal; cancelling does not copy routes.

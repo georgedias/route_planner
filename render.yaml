@@ -2,7 +2,7 @@ services:
   - type: web
     name: endurance-route-planner
     runtime: docker
-    plan: free
+    plan: 0.5c-512mb
     dockerfilePath: ./deployment/render/Dockerfile
     dockerContext: .
     healthCheckPath: /healthz

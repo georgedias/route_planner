@@ -1,0 +1,35 @@
+name: Documentation issue
+description: Report inaccurate or missing documentation
+title: '[Docs] '
+labels:
+- documentation
+body:
+- type: markdown
+  attributes:
+    value: 'Public report: remove credentials, tokens, cookies, personal details and
+      private route coordinates. Report vulnerabilities privately via [Security](https://github.com/georgedias/route_planner/security).
+      Check existing issues first.'
+- type: input
+  id: location
+  attributes:
+    label: Page or section URL
+  validations:
+    required: true
+- type: textarea
+  id: problem
+  attributes:
+    label: Documentation problem
+  validations:
+    required: true
+- type: textarea
+  id: suggestion
+  attributes:
+    label: Suggested correction
+  validations:
+    required: false
+- type: textarea
+  id: extra
+  attributes:
+    label: Sanitized supporting information
+  validations:
+    required: false

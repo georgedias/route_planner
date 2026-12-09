@@ -1,6 +1,6 @@
 # Endurance Route Planner (ERP)
 
-**Release version: 1.0.0 — Initial Public Cloud Release.** Phase IV-D production acceptance was reported complete on December 7, 2026. The release tag is created after the final release build and deployment check.
+**Release version: 1.0.0 — Initial Public Cloud Release.** Phase IV was accepted and v1.0.0 published on December 7, 2026. [Official release](https://github.com/georgedias/route_planner/releases/tag/v1.0.0).
 
 
 A Vue 3 and TypeScript application for planning endurance cycling routes, checkpoint schedules, riding speeds and stops. The npm-workspaces monorepo includes a NestJS API for integrations and optional PostgreSQL/PostGIS infrastructure. Route planning calculations remain in the frontend.
@@ -230,7 +230,7 @@ Build the API container from the repository root with `docker build -f apps/api/
 
 The checkpoint refinement passed all 25 user-reported local acceptance tests, including development and production hosted modes, checkpoint creation and replacement, validation cleanup, map fitting and the Austin demo. This is local validation, not certification of public deployment.
 
-Current milestone: Phase IV-E, v1.0.0 release preparation. Phases I–IV-D are complete by user acceptance. Phase V covers maintenance and future enhancements.
+Current milestone: Phase V-A.7 issue management implementation. Phases I–IV are complete by user acceptance. Phase V-A.1–V-A.6 initial operational assessments are accepted; V-A.7 publication and acceptance remain pending.
 
 ## Active route persistence (Phase III-D.2c.1a)
 
@@ -239,3 +239,12 @@ Both local and hosted modes restore the browser working route before mounting an
 ## Release hosting budget
 
 The Render Blueprint specifies `plan: 0.5c-512mb` (target base compute $7/month), one web service and no provisioned database. Actual dashboard billing, workspace fees and usage charges must be checked separately.
+
+## Production operations and issue reporting
+
+- [Production application](https://endurance-route-planner.onrender.com/)
+- [Project website](https://georgedias.github.io/route_planner/)
+- [System Status](https://stats.uptimerobot.com/Jokvybmb5b) — three UptimeRobot Free monitors at five-minute intervals, with downtime and recovery email notifications, accepted December 8, 2026.
+- [GitHub Issues](https://github.com/georgedias/route_planner/issues) — official issue tracker; see [contributor guidance](CONTRIBUTING.md) and [private security reporting](SECURITY.md).
+
+Review Render CPU, memory, bandwidth, HTTP 429 metrics and logs weekly; review billing and OAuth functionality monthly and after relevant changes. The initial resource assessment showed approximately 24% memory and 0–1% CPU utilization over 12 hours; the billing assessment supported the $7/month base compute target, excluding taxes and overages. These are initial observations, not long-term guarantees. Database remains disabled by design. ERP-ENH-006 is closed; ERP-ENH-005 remains open.

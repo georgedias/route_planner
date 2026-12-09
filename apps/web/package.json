@@ -1,6 +1,6 @@
 {
   "name": "@endurance-route-planner/web",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
-    "@endurance-route-planner/shared": "1.0.0",
+    "@endurance-route-planner/shared": "1.0.1",
     "@turf/turf": "^7.2.0",
     "maplibre-gl": "^6.4.1",
     "pinia": "^3.0.3",

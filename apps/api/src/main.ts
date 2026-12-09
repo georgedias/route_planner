@@ -12,6 +12,12 @@ async function bootstrap() {
   const hosted = process.env.ERP_RENDER_HOSTED === 'true'
   const app = await NestFactory.create<NestExpressApplication>(AppModule)
   const webOrigin = process.env.WEB_ORIGIN || 'http://localhost:5173'
+  const origins = webOrigin.split(',').map(origin => origin.trim())
+  if (hosted && (!process.env.WEB_ORIGIN || origins.some(origin => {
+    try { const url = new URL(origin); return url.protocol !== 'https:' || url.origin !== origin }
+    catch { return true }
+  }))) throw new Error('Hosted WEB_ORIGIN must contain explicit HTTPS origins.')
+  app.set('x-powered-by', false)
 
   if (hosted) {
     const mode = process.env.ERP_ACCESS_MODE || 'private'
@@ -27,6 +33,7 @@ async function bootstrap() {
       res.setHeader('X-Content-Type-Options', 'nosniff')
       res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
       res.setHeader('X-Frame-Options', 'DENY')
+      res.setHeader('Permissions-Policy', 'camera=(), microphone=()')
       res.setHeader('Cache-Control', 'no-store')
       // Render's unauthenticated health probe receives only a generic status.
       if (req.method === 'GET' && req.path === '/healthz') {
@@ -58,11 +65,14 @@ async function bootstrap() {
   }
 
   app.setGlobalPrefix('api/v1')
-  app.enableCors({ origin: webOrigin.split(',').map((origin) => origin.trim()), credentials: true })
+  app.enableCors({ origin: origins, credentials: true })
   // Trust proxy hops only when explicitly configured for the deployment topology.
   const hops = Number(process.env.ERP_TRUST_PROXY_HOPS || 0)
-  if (Number.isSafeInteger(hops) && hops > 0 && hops <= 5) app.set('trust proxy', hops)
+  if (!Number.isSafeInteger(hops) || hops < 0 || hops > 5) throw new Error('ERP_TRUST_PROXY_HOPS must be an integer from 0 to 5.')
+  if (hops > 0) app.set('trust proxy', hops)
   app.use(createApiRateLimiter())
+  app.useBodyParser('json', { limit: '1mb' })
+  app.useBodyParser('urlencoded', { limit: '100kb' })
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }))
   const port = Number(process.env.PORT || 3000)
   await app.listen(port, '0.0.0.0')

@@ -332,3 +332,20 @@ for (const ok of [true, false])
     })
     assert.match(r.headers['Set-Cookie'], /Max-Age=0/)
   })
+
+for (const code of [429, 502, 503, 504]) {
+  test('disconnect clears local session when identity unavailable: ' + code, async () => {
+    const h = await session(), r = res()
+    handler = () => json({}, code)
+    assert.deepEqual(await c.disconnect({headers:{cookie:h,'x-erp-account':'42'}}, config.WEB_ORIGIN, '1', r), {connected:false,revoked:false})
+    assert.match(r.headers['Set-Cookie'], /Max-Age=0/)
+    assert.equal(calls.length, 1)
+  })
+}
+test('disconnect preserves account mismatch safeguard', async () => {
+  const h = await session(), r = res()
+  handler = () => json({user:{id:43,name:'Other'}})
+  await assert.rejects(c.disconnect({headers:{cookie:h,'x-erp-account':'42'}}, config.WEB_ORIGIN, '1', r), status(401))
+  assert.equal(r.headers['Set-Cookie'], undefined)
+  assert.equal(calls.length, 1)
+})

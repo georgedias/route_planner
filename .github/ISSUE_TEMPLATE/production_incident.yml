@@ -1,0 +1,55 @@
+name: Production incident
+description: Report a production service problem
+title: '[Incident] '
+labels:
+- operations
+body:
+- type: markdown
+  attributes:
+    value: 'Public report: remove credentials, tokens, cookies, personal details and
+      private route coordinates. Report vulnerabilities privately via [Security](https://github.com/georgedias/route_planner/security).
+      Check existing issues first.'
+- type: input
+  id: time
+  attributes:
+    label: Time observed (include timezone)
+  validations:
+    required: true
+- type: dropdown
+  id: component
+  attributes:
+    label: Affected component
+    options:
+    - Web / UI
+    - API
+    - Mapping
+    - Ride with GPS OAuth
+    - Persistence
+    - Infrastructure
+    - Other
+  validations:
+    required: true
+- type: textarea
+  id: impact
+  attributes:
+    label: Observed impact
+  validations:
+    required: true
+- type: textarea
+  id: symptoms
+  attributes:
+    label: Symptoms and affected functionality
+  validations:
+    required: true
+- type: textarea
+  id: status
+  attributes:
+    label: Status page observations
+  validations:
+    required: false
+- type: textarea
+  id: extra
+  attributes:
+    label: Sanitized supporting information
+  validations:
+    required: false

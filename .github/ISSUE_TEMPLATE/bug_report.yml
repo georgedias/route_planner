@@ -1,0 +1,73 @@
+name: Bug report
+description: Report unexpected application behavior
+title: '[Bug] '
+labels:
+- bug
+body:
+- type: markdown
+  attributes:
+    value: 'Public report: remove credentials, tokens, cookies, personal details and
+      private route coordinates. Report vulnerabilities privately via [Security](https://github.com/georgedias/route_planner/security).
+      Check existing issues first.'
+- type: input
+  id: version
+  attributes:
+    label: ERP version
+    placeholder: e.g. v1.0.0
+  validations:
+    required: true
+- type: dropdown
+  id: environment
+  attributes:
+    label: Environment
+    options:
+    - Production (Render)
+    - Local development
+    - Local production preview
+    - Other
+  validations:
+    required: true
+- type: dropdown
+  id: component
+  attributes:
+    label: Affected component
+    options:
+    - Web / UI
+    - API
+    - Mapping
+    - Ride with GPS OAuth
+    - Persistence
+    - Infrastructure
+    - Other
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: Steps to reproduce
+  validations:
+    required: true
+- type: textarea
+  id: expected
+  attributes:
+    label: Expected behavior
+  validations:
+    required: true
+- type: textarea
+  id: actual
+  attributes:
+    label: Actual behavior
+  validations:
+    required: true
+- type: input
+  id: browser
+  attributes:
+    label: Browser and operating system
+  validations:
+    required: false
+- type: textarea
+  id: extra
+  attributes:
+    label: Sanitized supporting information
+  validations:
+    required: false

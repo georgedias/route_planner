@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+- name: ERP Production Status
+  url: https://stats.uptimerobot.com/Jokvybmb5b
+  about: Check current service availability.
+- name: ERP documentation
+  url: https://github.com/georgedias/route_planner/wiki
+  about: Read usage and deployment guidance.
+- name: Private security reporting
+  url: https://github.com/georgedias/route_planner/security
+  about: Use the private vulnerability reporting option; never post secrets publicly.

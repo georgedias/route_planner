@@ -1,0 +1,49 @@
+name: Feature request
+description: Suggest an ERP improvement
+title: '[Feature] '
+labels:
+- enhancement
+body:
+- type: markdown
+  attributes:
+    value: 'Public report: remove credentials, tokens, cookies, personal details and
+      private route coordinates. Report vulnerabilities privately via [Security](https://github.com/georgedias/route_planner/security).
+      Check existing issues first.'
+- type: dropdown
+  id: component
+  attributes:
+    label: Affected component
+    options:
+    - Web / UI
+    - API
+    - Mapping
+    - Ride with GPS OAuth
+    - Persistence
+    - Infrastructure
+    - Other
+  validations:
+    required: true
+- type: textarea
+  id: problem
+  attributes:
+    label: Problem or need
+  validations:
+    required: true
+- type: textarea
+  id: proposal
+  attributes:
+    label: Proposed improvement
+  validations:
+    required: true
+- type: textarea
+  id: alternatives
+  attributes:
+    label: Alternatives considered
+  validations:
+    required: false
+- type: textarea
+  id: extra
+  attributes:
+    label: Sanitized supporting information
+  validations:
+    required: false

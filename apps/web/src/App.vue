@@ -340,6 +340,8 @@
     if (callbackState) {
       window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
       if (callbackState === 'connected') rwgpsNotice.value = 'Ride with GPS account connected successfully.'
+      else if (callbackState === 'disconnected') rwgpsNotice.value = 'Ride with GPS account disconnected.'
+      else if (callbackState === 'local-disconnect') rwgpsError.value = 'Local session cleared. Provider token revocation was not confirmed. Review authorized apps in Ride with GPS.'
       else rwgpsError.value = 'Ride with GPS authorization was not completed.'
     }
     try {
@@ -349,7 +351,7 @@
       }
       rwgpsConnected.value = !!status.account
       if (status.account) await loadRideWithGpsRoutes(1)
-      else { rwgpsRoutes.value = []; rwgpsNotice.value = '' }
+      else { rwgpsRoutes.value = []; if (callbackState !== 'disconnected') rwgpsNotice.value = '' }
     } catch (error) {
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to check Ride with GPS connection.'
     }
@@ -378,8 +380,9 @@
       const result = await rwgpsRequest<{ connected: boolean; revoked: boolean }>('/disconnect', { method: 'POST', headers: { 'x-erp-request': '1' } })
       rwgpsConnected.value = false
       rwgpsRoutes.value = []
-      window.location.reload()
-      rwgpsNotice.value = result.revoked ? 'Ride with GPS account disconnected.' : 'Local session cleared. Provider token revocation was not confirmed.'
+      const target = new URL(window.location.href)
+      target.searchParams.set('rwgps', result.revoked ? 'disconnected' : 'local-disconnect')
+      window.location.assign(target.toString())
     } catch (error) {
       rwgpsError.value = error instanceof Error ? error.message : 'Unable to disconnect Ride with GPS.'
     } finally { rwgpsLoading.value = false }

@@ -1,6 +1,6 @@
 # ERP API workspace
 
-**Release version: 1.0.0 — Initial Public Cloud Release.** Phase IV-D production acceptance was reported complete on December 7, 2026. The release tag is created after the final release build and deployment check.
+**Maintenance candidate: 1.0.1 — Security hardening.** Production remains v1.0.0 until the candidate passes verification and deployment acceptance.
 
 
 NestJS REST API for Endurance Route Planner. The API supports health checks, import-only Ride with GPS OAuth and OpenStreetMap rest stop discovery. PostgreSQL/PostGIS is optional. See the [repository README](../../README.md) for the frontend and local production workflow.

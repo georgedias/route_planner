@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Headers, HttpCode, HttpStatus, Param, Post, Query, Req, Res, UnauthorizedException } from '@nestjs/common'
+import { Controller, Get, Header, Headers, HttpCode, HttpException, HttpStatus, Param, Post, Query, Req, Res, UnauthorizedException } from '@nestjs/common'
 import type { Request, Response } from 'express'
 import { RideWithGpsService } from './ride-with-gps.service'
 
@@ -63,8 +63,18 @@ export class RideWithGpsController {
   @HttpCode(HttpStatus.OK)
   async disconnect(@Req() request: Request,@Headers('origin') origin: string | undefined,@Headers('x-erp-request') marker: string | undefined,@Res() response: Response) {
     this.rideWithGps.assertTrustedOrigin(origin,marker)
-    await this.rideWithGps.assertWorkspace(request.headers.cookie, typeof request.headers['x-erp-account'] === 'string' ? request.headers['x-erp-account'] : undefined)
-    const revoked = await this.rideWithGps.revoke(request.headers.cookie)
+    const cookie = request.headers.cookie
+    let revoked = false
+    if (this.rideWithGps.isConnected(cookie)) {
+      try {
+        await this.rideWithGps.assertWorkspace(cookie, typeof request.headers['x-erp-account'] === 'string' ? request.headers['x-erp-account'] : undefined)
+        revoked = await this.rideWithGps.revoke(cookie)
+      } catch (error) {
+        // Do not revoke an account whose identity could not be verified.
+        // Preserve explicit account mismatch and other authorization failures.
+        if (!(error instanceof HttpException) || ![429, 502, 503, 504].includes(error.getStatus())) throw error
+      }
+    }
     response.setHeader('Set-Cookie',this.rideWithGps.clearSessionCookie())
     return response.json({connected:false,revoked})
   }

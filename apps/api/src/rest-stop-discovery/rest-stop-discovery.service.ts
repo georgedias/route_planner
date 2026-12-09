@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common'
 import { createHash } from 'node:crypto'
+import { readBoundedResponse } from './bounded-response'
 
 type RestStopCategory = 'convenience' | 'fuel' | 'food' | 'restrooms' | 'water'
 type Coordinate = [number, number]
@@ -133,6 +134,12 @@ export class RestStopDiscoveryService {
         ? [legacyEndpoint, ...DEFAULT_OVERPASS_ENDPOINTS]
         : DEFAULT_OVERPASS_ENDPOINTS
 
+    for (const endpoint of candidates) {
+      try {
+        const url = new URL(endpoint)
+        if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.search) throw new Error()
+      } catch { throw new Error('Overpass endpoints must be HTTPS URLs without credentials, query or fragment.') }
+    }
     return [...new Set(candidates)]
   }
 
@@ -173,6 +180,7 @@ export class RestStopDiscoveryService {
         attempts += 1
         const response = await fetch(endpoint, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             accept: 'application/json',
             'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
@@ -184,11 +192,10 @@ export class RestStopDiscoveryService {
         const elapsedMs = Date.now() - startedAt
 
         if (!response.ok) {
-          const responseBody = await response.text().catch(() => '')
+          void response.body?.cancel().catch(() => undefined)
           lastFailure = `HTTP ${response.status}`
           this.logger.warn(
-            `Overpass endpoint ${endpoint} returned ${lastFailure} after ${elapsedMs} ms` +
-              (responseBody ? `: ${responseBody.slice(0, 300)}` : ''),
+            `Overpass endpoint ${endpoint} returned ${lastFailure} after ${elapsedMs} ms`,
           )
 
           if (!TRANSIENT_OVERPASS_STATUSES.has(response.status)) {
@@ -200,7 +207,7 @@ export class RestStopDiscoveryService {
           continue
         }
 
-        const responseBody = await response.text()
+        const responseBody = await readBoundedResponse(response)
         let payload: OverpassResponse
         try {
           payload = JSON.parse(responseBody) as OverpassResponse
@@ -216,7 +223,7 @@ export class RestStopDiscoveryService {
         return payload
       } catch (error) {
         if (error instanceof HttpException) throw error
-        lastFailure = error instanceof Error ? error.message : 'unknown upstream error'
+        lastFailure = error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : 'upstream response or transport failure'
         this.recordEndpointFailure(endpoint, isRecoveryProbe)
         this.logger.warn(
           `Overpass endpoint ${endpoint} failed after ${Date.now() - startedAt} ms: ${lastFailure}`,

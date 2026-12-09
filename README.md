@@ -1,6 +1,6 @@
 # Endurance Route Planner (ERP)
 
-**Release version: 1.0.0 — Initial Public Cloud Release.** Phase IV was accepted and v1.0.0 published on December 7, 2026. [Official release](https://github.com/georgedias/route_planner/releases/tag/v1.0.0).
+**Maintenance candidate: 1.0.1 — Security hardening (pending verification and release).** Phase IV was accepted and v1.0.0 published on December 7, 2026. [Official release](https://github.com/georgedias/route_planner/releases/tag/v1.0.0).
 
 
 A Vue 3 and TypeScript application for planning endurance cycling routes, checkpoint schedules, riding speeds and stops. The npm-workspaces monorepo includes a NestJS API for integrations and optional PostgreSQL/PostGIS infrastructure. Route planning calculations remain in the frontend.
@@ -230,15 +230,11 @@ Build the API container from the repository root with `docker build -f apps/api/
 
 The checkpoint refinement passed all 25 user-reported local acceptance tests, including development and production hosted modes, checkpoint creation and replacement, validation cleanup, map fitting and the Austin demo. This is local validation, not certification of public deployment.
 
-Current milestone: Phase V-A.7 issue management implementation. Phases I–IV are complete by user acceptance. Phase V-A.1–V-A.6 initial operational assessments are accepted; V-A.7 publication and acceptance remain pending.
+Current milestone: Phase V-C.6 consolidated corrective security implementation. Phases I–IV and initial V-A and V-B assessments are accepted; V-C.1–V-C.5 are accepted. V-C.7 verification and patch release remain pending.
 
 ## Active route persistence (Phase III-D.2c.1a)
 
-Both local and hosted modes restore the browser working route before mounting and autosave changes independently of My Routes. Use Load Demo route in the planner footer to replace the working route after confirmation. Storage is scoped to browser profile, origin and guest or connected account workspace; it is not hosted account storage. Export important work before clearing browser data. IndexedDB is primary; a best-effort synchronous recovery snapshot is used during saves. Very large routes may exceed localStorage quota; allow time for IndexedDB commits before closing. Concurrent tabs are not coordinated. Run `npm run test:persistence` (14 tests), `npm run verify` (157 expected tests), and `npm run test:report`. The 157-test count refers to the earlier accepted baseline. Hosted guest/account restoration and independent account behavior passed user-reported production acceptance; internal IndexedDB behavior was not independently instrumented.
-
-## Release hosting budget
-
-The Render Blueprint specifies `plan: 0.5c-512mb` (target base compute $7/month), one web service and no provisioned database. Actual dashboard billing, workspace fees and usage charges must be checked separately.
+Both local and hosted modes restore the browser working route before mounting and autosave changes independently of My Routes. Use Load Demo route in the planner footer to replace the working route after confirmation. Storage is scoped to browser profile, origin and guest or connected account workspace; it is not hosted account storage. Export important work before clearing browser data. IndexedDB is primary; a best-effort synchronous recovery snapshot is used during saves. Very large routes may exceed localStorage quota; allow time for IndexedDB commits before closing. Concurrent tabs are not coordinated. Run `npm run test:persistence` (14 tests), `npm run verify`, and `npm run test:report`. The 157-test count refers to the earlier accepted baseline. Hosted guest/account restoration and independent account behavior passed user-reported production acceptance; internal IndexedDB behavior was not independently instrumented.
 
 ## Production operations and issue reporting
 
@@ -247,4 +243,8 @@ The Render Blueprint specifies `plan: 0.5c-512mb` (target base compute $7/month)
 - [System Status](https://stats.uptimerobot.com/Jokvybmb5b) — three UptimeRobot Free monitors at five-minute intervals, with downtime and recovery email notifications, accepted December 8, 2026.
 - [GitHub Issues](https://github.com/georgedias/route_planner/issues) — official issue tracker; see [contributor guidance](CONTRIBUTING.md) and [private security reporting](SECURITY.md).
 
-Review Render CPU, memory, bandwidth, HTTP 429 metrics and logs weekly; review billing and OAuth functionality monthly and after relevant changes. The initial resource assessment showed approximately 24% memory and 0–1% CPU utilization over 12 hours; the billing assessment supported the $7/month base compute target, excluding taxes and overages. These are initial observations, not long-term guarantees. Database remains disabled by design. ERP-ENH-006 is closed; ERP-ENH-005 remains open.
+Review Render CPU, memory, bandwidth, HTTP 429 metrics and logs weekly; review OAuth functionality monthly and after relevant changes. The initial resource assessment showed approximately 24% memory and 0–1% CPU utilization over 12 hours. These are initial observations, not long-term guarantees. Database remains disabled by design. ERP-ENH-006 is closed; ERP-ENH-005 remains open.
+
+### Security maintenance candidate
+
+The candidate retains existing dependency versions and rate thresholds, adds bounded Overpass responses (4 MiB), HTTPS-only configured Overpass URLs without redirects, sanitized upstream error logging, explicit JSON (1 MiB) and form (100 KiB) body limits, hosted HTTPS origin validation, camera/microphone restrictions, framework header removal and sampled rate-limit rejection telemetry. Proxy trust remains unchanged pending topology validation. OAuth disconnect distinguishes local session removal from confirmed provider revocation. CSP, HSTS ownership, PKCE support, distributed revocation, container scanning and database TLS verification remain separate follow-up items.

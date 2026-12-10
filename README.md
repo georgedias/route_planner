@@ -1,6 +1,6 @@
 # Endurance Route Planner (ERP)
 
-**v1.0.1 — Security Maintenance Release (accepted December 10, 2026).** [Official release](https://github.com/georgedias/route_planner/releases/tag/v1.0.1). Phase IV was accepted and v1.0.0 published on December 7, 2026.
+**v1.1.0 — Consolidated Performance and Functional Enhancements (December 10, 2026).** [Official release](https://github.com/georgedias/route_planner/releases/tag/v1.1.0). Previous stable releases: v1.0.0 and v1.0.1.
 
 
 A Vue 3 and TypeScript application for planning endurance cycling routes, checkpoint schedules, riding speeds and stops. The npm-workspaces monorepo includes a NestJS API for integrations and optional PostgreSQL/PostGIS infrastructure. Route planning calculations remain in the frontend.
@@ -249,7 +249,7 @@ Review Render CPU, memory, bandwidth, HTTP 429 metrics and logs weekly; review O
 
 The release retains existing dependency versions and rate thresholds, adds bounded Overpass responses (4 MiB), HTTPS-only configured Overpass URLs without redirects, sanitized upstream error logging, explicit JSON (1 MiB) and form (100 KiB) body limits, hosted HTTPS origin validation, camera/microphone restrictions, framework header removal and sampled rate-limit rejection telemetry. Proxy trust remains unchanged pending topology validation. OAuth disconnect distinguishes local session removal from confirmed provider revocation. CSP, HSTS ownership, PKCE support, distributed revocation, container scanning and database TLS verification remain separate follow-up items.
 
-On December 10, 2026, v1.0.1 was accepted as the official production baseline by user report: all six regression/deployment checks, eight production smoke checks and eight release publication checks passed. Both npm audits reported zero vulnerabilities. This does not establish container vulnerability status. The verified production commit was tagged and the stable GitHub release published; v1.0.0 remains preserved. No independent live verification is claimed.
+On December 10, 2026, v1.0.1 was accepted as the then-current production baseline by user report: all six regression/deployment checks, eight production smoke checks and eight release publication checks passed. Both npm audits reported zero vulnerabilities. This does not establish container vulnerability status. The verified production commit was tagged and the stable GitHub release published; v1.0.0 remains preserved. No independent live verification is claimed.
 
 | Identifier | Activity | Disposition |
 |---|---|---|
@@ -265,13 +265,27 @@ On December 10, 2026, v1.0.1 was accepted as the official production baseline by
 | ERP-SEC-010 | Request body limits | Resolved |
 | ERP-ENH-005 | Rate limiting and proxy trust | Partial; topology validation remains |
 
-## Next planned release — v1.1.0
+## v1.1.0 enhancements
 
-| Identifier | Approved v1.1.0 scope |
-|---|---|
-| ERP-PERF-001 | Frontend bundle optimization; targets after baseline assessment |
-| ERP-ENH-007 | About dialog, build metadata and API version endpoint |
-| ERP-ENH-008 | Elevation units synchronized with distance units (mi/ft, km/m) |
-| ERP-ENH-009 | Ride with GPS page sizes 10, 25, 50, 100; default 25 |
+- ERP-ENH-007: Select the application branding to open About; the footer displays the version. About provides build date, revision, operating mode and project links; close with the close button or Escape.
+- ERP-ENH-008: Miles use feet for elevation; kilometers use meters. Elevation statistics and interactive profile labels update immediately without changing canonical meter data or route geometry. Gradient remains a percentage.
+- ERP-ENH-009: Ride with GPS supports 10, 25, 50 or 100 routes per page (default 25), saved preference, search and Source/Visibility filters. Changing filters or page size resets pagination. Refresh retrieves a fresh library; eligible requests reuse bounded snapshots.
+- ERP-PERF-001: Separate framework and mapping bundles and defer Help and About loading.
 
-All 28 functional enhancement acceptance criteria remain approved. Implementation follows V-C documentation acceptance and V-D baseline assessment. Plan one consolidated implementation, regression cycle and production deployment, subject to defect correction. Provider pagination capabilities must be assessed before implementation. These features are not yet released.
+## v1.1.0 release verification
+
+The stable release was published on December 10, 2026. Production commit: `998bd3c331150b655b8e2ecf099c52a9f0580c19`; build timestamp: `2026-12-10T20:03:05.027Z`; API environment: `hosted`. The production health and version endpoints returned HTTP 200 with the expected revision. The release tag identifies the deployed commit, not the main merge commit. The previous v1.0.0 and v1.0.1 tags remain preserved by acceptance.
+
+Verification: 175/175 automated tests passed; 38/38 release requirements passed or accepted by disposition; 16/16 UI checks and 28/28 production smoke checks accepted. Dependency audits and the single Render deployment were accepted by the maintainer. No new database or infrastructure was introduced. Browser workflows and release publication are maintainer-confirmed.
+
+### Performance dispositions
+
+| Metric | v1.0.1 | v1.1.0 |
+|---|---:|---:|
+| Main application JS (kB) | 1157.37 | 113.38 |
+| Comparable eager JS gzip (kB) | 317.95 | 315.40 |
+| Observed frontend build (s) | 6.08 | 3.02 |
+
+Framework and MapLibre bundles are separated; Help and About are deferred. The main chunk reduction of 90.20% is not a total download reduction. The 0.80% compressed eager JS reduction falls short of the 15% objective; total generated assets increased approximately 0.58% using rounded build output. Both deviations are accepted. The MapLibre chunk warning remains. Startup median was 100 ms in both small samples; no controlled startup or map-rendering benchmark is claimed.
+
+[Official v1.1.0 release](https://github.com/georgedias/route_planner/releases/tag/v1.1.0)

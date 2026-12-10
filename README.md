@@ -1,6 +1,6 @@
 # Endurance Route Planner (ERP)
 
-**Maintenance candidate: 1.0.1 — Security hardening (pending verification and release).** Phase IV was accepted and v1.0.0 published on December 7, 2026. [Official release](https://github.com/georgedias/route_planner/releases/tag/v1.0.0).
+**v1.0.1 — Security Maintenance Release (accepted December 10, 2026).** [Official release](https://github.com/georgedias/route_planner/releases/tag/v1.0.1). Phase IV was accepted and v1.0.0 published on December 7, 2026.
 
 
 A Vue 3 and TypeScript application for planning endurance cycling routes, checkpoint schedules, riding speeds and stops. The npm-workspaces monorepo includes a NestJS API for integrations and optional PostgreSQL/PostGIS infrastructure. Route planning calculations remain in the frontend.
@@ -218,7 +218,7 @@ At startup ERP attempts to resolve account identity before restoring the workspa
 
 Search the route corridor for convenience stores/supermarkets, fuel stations, cafés/restaurants, public toilets and drinking-water points at radii of 500 m, 1 km, 2 km or 5 km. Results are shown on the map and discovery panel. Adding a result does not alter the route geometry.
 
-The API uses configurable Overpass endpoints (`OVERPASS_API_URLS`, legacy `OVERPASS_API_URL`, and `OVERPASS_USER_AGENT`), bounded retries, a five-minute in-memory cache and a six-upstream-attempts-per-minute limit per process. Route coordinates are transmitted to the configured service. Distances are straight-line estimates, not road detours; mapped amenities and opening hours may be incomplete or outdated. Hosted integration validation remains pending.
+The API uses configurable Overpass endpoints (`OVERPASS_API_URLS`, legacy `OVERPASS_API_URL`, and `OVERPASS_USER_AGENT`), bounded retries, a five-minute in-memory cache and a six-upstream-attempts-per-minute limit per process. Route coordinates are transmitted to the configured service. Distances are straight-line estimates, not road detours; mapped amenities and opening hours may be incomplete or outdated. Normal hosted discovery and rest stop selection passed production smoke verification by user report.
 
 ## Architecture and deployment status
 
@@ -230,7 +230,7 @@ Build the API container from the repository root with `docker build -f apps/api/
 
 The checkpoint refinement passed all 25 user-reported local acceptance tests, including development and production hosted modes, checkpoint creation and replacement, validation cleanup, map fitting and the Austin demo. This is local validation, not certification of public deployment.
 
-Current milestone: Phase V-C.6 consolidated corrective security implementation. Phases I–IV and initial V-A and V-B assessments are accepted; V-C.1–V-C.5 are accepted. V-C.7 verification and patch release remain pending.
+Current milestone: V-C.7.6 documentation closeout. Phases I–IV and initial V-A and V-B activities are accepted. V-C security implementation and release verification are accepted; V-D follows documentation acceptance.
 
 ## Active route persistence (Phase III-D.2c.1a)
 
@@ -245,6 +245,33 @@ Both local and hosted modes restore the browser working route before mounting an
 
 Review Render CPU, memory, bandwidth, HTTP 429 metrics and logs weekly; review OAuth functionality monthly and after relevant changes. The initial resource assessment showed approximately 24% memory and 0–1% CPU utilization over 12 hours. These are initial observations, not long-term guarantees. Database remains disabled by design. ERP-ENH-006 is closed; ERP-ENH-005 remains open.
 
-### Security maintenance candidate
+### Accepted security maintenance release
 
-The candidate retains existing dependency versions and rate thresholds, adds bounded Overpass responses (4 MiB), HTTPS-only configured Overpass URLs without redirects, sanitized upstream error logging, explicit JSON (1 MiB) and form (100 KiB) body limits, hosted HTTPS origin validation, camera/microphone restrictions, framework header removal and sampled rate-limit rejection telemetry. Proxy trust remains unchanged pending topology validation. OAuth disconnect distinguishes local session removal from confirmed provider revocation. CSP, HSTS ownership, PKCE support, distributed revocation, container scanning and database TLS verification remain separate follow-up items.
+The release retains existing dependency versions and rate thresholds, adds bounded Overpass responses (4 MiB), HTTPS-only configured Overpass URLs without redirects, sanitized upstream error logging, explicit JSON (1 MiB) and form (100 KiB) body limits, hosted HTTPS origin validation, camera/microphone restrictions, framework header removal and sampled rate-limit rejection telemetry. Proxy trust remains unchanged pending topology validation. OAuth disconnect distinguishes local session removal from confirmed provider revocation. CSP, HSTS ownership, PKCE support, distributed revocation, container scanning and database TLS verification remain separate follow-up items.
+
+On December 10, 2026, v1.0.1 was accepted as the official production baseline by user report: all six regression/deployment checks, eight production smoke checks and eight release publication checks passed. Both npm audits reported zero vulnerabilities. This does not establish container vulnerability status. The verified production commit was tagged and the stable GitHub release published; v1.0.0 remains preserved. No independent live verification is claimed.
+
+| Identifier | Activity | Disposition |
+|---|---|---|
+| ERP-SEC-001 | OAuth PKCE support | Open |
+| ERP-SEC-002 | Stateless session revocation | Accepted residual risk |
+| ERP-SEC-003 | Disconnect and session cleanup | Resolved |
+| ERP-SEC-004 | HTTP headers | Partial; CSP and HSTS ownership remain |
+| ERP-SEC-005 | Trusted origins | Resolved |
+| ERP-SEC-006 | Overpass response safeguards | Resolved |
+| ERP-SEC-007 | Log sanitization | Resolved |
+| ERP-SEC-008 | Container vulnerability scanning | Open |
+| ERP-SEC-009 | Database TLS verification | Deferred to V-F before activation |
+| ERP-SEC-010 | Request body limits | Resolved |
+| ERP-ENH-005 | Rate limiting and proxy trust | Partial; topology validation remains |
+
+## Next planned release — v1.1.0
+
+| Identifier | Approved v1.1.0 scope |
+|---|---|
+| ERP-PERF-001 | Frontend bundle optimization; targets after baseline assessment |
+| ERP-ENH-007 | About dialog, build metadata and API version endpoint |
+| ERP-ENH-008 | Elevation units synchronized with distance units (mi/ft, km/m) |
+| ERP-ENH-009 | Ride with GPS page sizes 10, 25, 50, 100; default 25 |
+
+All 28 functional enhancement acceptance criteria remain approved. Implementation follows V-C documentation acceptance and V-D baseline assessment. Plan one consolidated implementation, regression cycle and production deployment, subject to defect correction. Provider pagination capabilities must be assessed before implementation. These features are not yet released.

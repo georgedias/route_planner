@@ -480,9 +480,10 @@ select {
   font-weight: 500;
 }
 .elevation-chart {
-  height: 145px;
-  position: relative;
-  padding: 0 2px 21px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 2px;
 }
 .elevation-chart svg {
   width: 100%;
@@ -490,14 +491,12 @@ select {
   overflow: visible;
 }
 .chart-axis {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
   display: flex;
   justify-content: space-between;
+  gap: 6px;
   color: #8299b0;
-  font-size: 9px;
+  font-size: 10px;
+  line-height: 1.4;
 }
 .empty-chart {
   height: 120px;
@@ -1249,3 +1248,55 @@ td:first-child {
 .workspace-profile[open] .workspace-chevron { transform: rotate(225deg); margin-top: 3px; }
 .workspace-menu { position: absolute; right: 0; top: 100%; z-index: 1000; display: grid; gap: 8px; padding: 12px; min-width: 220px; }
 .workspace-warning { padding: 8px; background: #fff3cd; color: #513b00; }
+
+.erp-about { max-width: min(36rem, 90vw); padding: 1.5rem; border: 1px solid #64748b; border-radius: 12px; background: #17212e; color: #f1f5f9; }
+.erp-about::backdrop { background: #0009; }
+.erp-about a { color: #93c5fd; }
+.erp-about dd { overflow-wrap: anywhere; margin-bottom: .5rem; }
+.erp-version-footer { padding: .5rem 1rem; text-align: right; }
+
+.brand-about { border: 0; background: transparent; color: inherit; padding: 0; text-align: left; cursor: pointer; }
+.brand-about .brand-mark { font-size: 39px; color: #43d99b; margin: 0; letter-spacing: normal; }
+.brand-about .brand-text { margin: 0; color: inherit; }
+.brand-about:hover strong { color: #43d99b; }
+.brand-about:focus-visible { outline: 2px solid #43d99b; outline-offset: 5px; border-radius: 4px; }
+.chart-inspection { min-height: 1.4em; }
+.chart-statistics { flex-wrap: wrap; }
+.chart-distance { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; text-align: center; }
+.chart-distance span:first-child { text-align: left; }
+.chart-distance span:last-child { text-align: right; }
+.chart-distance span { overflow-wrap: anywhere; }
+.erp-about .modal-close { flex: 0 0 34px; }
+.erp-version-footer { color: #8fa4ba; font-size: 11px; }
+
+/* Match the existing settings controls in the Ride with GPS library. */
+.rwgps-search, .rwgps-pagination { flex-wrap: wrap; }
+.rwgps-search > label, .rwgps-pagination > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  color: #a9b9ca;
+  font-size: 11px;
+}
+.rwgps-search select, .rwgps-pagination select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 9px 10px;
+  color: #eef4fa;
+  background: #0d1a29;
+  border: 1px solid #3b4e64;
+  border-radius: 6px;
+  outline: none;
+  font-size: 12px;
+  color-scheme: dark;
+}
+.rwgps-search select:focus, .rwgps-pagination select:focus {
+  border-color: #2999f4;
+  box-shadow: 0 0 0 2px #2999f422;
+}
+.rwgps-search select:disabled, .rwgps-pagination select:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}

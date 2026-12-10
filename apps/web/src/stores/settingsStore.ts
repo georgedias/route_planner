@@ -5,6 +5,7 @@ import type { ClockFormat, DistanceUnit, SpeedMode } from '../types/route'
 const STORAGE_KEY = 'endurance-route-planner:app-settings:v1'
 
 const DEFAULTS = {
+  rwgpsPageSize: 25,
   defaultDistanceUnit: 'mi' as DistanceUnit,
   defaultSpeedMode: 'overall' as SpeedMode,
   defaultSpeedKmh: 20,
@@ -14,6 +15,7 @@ const DEFAULTS = {
 }
 
 interface StoredSettings {
+  rwgpsPageSize: number
   defaultDistanceUnit: DistanceUnit
   defaultSpeedMode: SpeedMode
   defaultSpeedKmh: number
@@ -31,6 +33,7 @@ function loadSettings(): StoredSettings {
 
     const value = saved as Record<string, unknown>
     return {
+      rwgpsPageSize: typeof value.rwgpsPageSize === "number" && [10,25,50,100].includes(value.rwgpsPageSize) ? value.rwgpsPageSize : 25,
       defaultDistanceUnit:
         value.defaultDistanceUnit === 'km' || value.defaultDistanceUnit === 'mi'
           ? value.defaultDistanceUnit
@@ -68,6 +71,7 @@ function loadSettings(): StoredSettings {
 export const useAppSettingsStore = defineStore('appSettings', () => {
   const initial = loadSettings()
 
+  const rwgpsPageSize = ref(initial.rwgpsPageSize)
   const defaultDistanceUnit = ref<DistanceUnit>(initial.defaultDistanceUnit)
   const defaultSpeedMode = ref<SpeedMode>(initial.defaultSpeedMode)
   const defaultSpeedKmh = ref(initial.defaultSpeedKmh)
@@ -79,6 +83,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
 
     try {
       const settings: StoredSettings = {
+        rwgpsPageSize: rwgpsPageSize.value,
         defaultDistanceUnit: defaultDistanceUnit.value,
         defaultSpeedMode: defaultSpeedMode.value,
         defaultSpeedKmh: defaultSpeedKmh.value,
@@ -93,6 +98,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
 
   watch(
     [
+      rwgpsPageSize,
       defaultDistanceUnit,
       defaultSpeedMode,
       defaultSpeedKmh,
@@ -104,6 +110,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
   )
 
   function resetSettings() {
+    rwgpsPageSize.value = 25
     defaultDistanceUnit.value = DEFAULTS.defaultDistanceUnit
     defaultSpeedMode.value = DEFAULTS.defaultSpeedMode
     defaultSpeedKmh.value = DEFAULTS.defaultSpeedKmh
@@ -112,6 +119,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
   }
 
   return {
+    rwgpsPageSize,
     defaultDistanceUnit,
     defaultSpeedMode,
     defaultSpeedKmh,

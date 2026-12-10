@@ -3,6 +3,7 @@ WORKDIR /app
 COPY . .
 RUN npm ci --ignore-scripts --include=dev --include=optional
 ENV VITE_APP_MODE=hosted VITE_API_BASE_URL=/api/v1
+ARG RENDER_GIT_COMMIT
 RUN npm run build
 RUN npm prune --omit=dev --ignore-scripts
 

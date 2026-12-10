@@ -1,16 +1,16 @@
 {
   "name": "@endurance-route-planner/web",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "vue-tsc -b && vite build",
+    "build": "node ../../scripts/build-workspace.mjs web",
     "preview": "vite preview --host 0.0.0.0",
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
-    "@endurance-route-planner/shared": "1.0.1",
+    "@endurance-route-planner/shared": "1.1.0",
     "@turf/turf": "^7.2.0",
     "maplibre-gl": "^6.4.1",
     "pinia": "^3.0.3",

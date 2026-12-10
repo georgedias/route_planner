@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Headers, HttpCode, HttpException, HttpStatus, Param, Post, Query, Req, Res, UnauthorizedException } from '@nestjs/common'
+import { BadRequestException, Controller, Get, Header, Headers, HttpCode, HttpException, HttpStatus, Param, Post, Query, Req, Res, UnauthorizedException } from '@nestjs/common'
 import type { Request, Response } from 'express'
 import { RideWithGpsService } from './ride-with-gps.service'
 
@@ -46,17 +46,17 @@ export class RideWithGpsController {
   }
   @Header('Cache-Control','no-store')
   @Get('routes')
-  async routes(@Req() request: Request,@Res({passthrough:true}) response: Response,@Query('page') page = '1',@Query('search') search = '',@Query('source') source = 'all',@Query('visibility') visibility = 'all') {
-    await this.rideWithGps.assertWorkspace(request.headers.cookie, typeof request.headers['x-erp-account'] === 'string' ? request.headers['x-erp-account'] : undefined)
-    try { return await this.rideWithGps.listRoutes(request.headers.cookie,typeof page === 'string' ? Number(page) : NaN,search,source,visibility) }
-    catch (error) { if (error instanceof UnauthorizedException) response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()); throw error }
+  async routes(@Req() request: Request,@Res({passthrough:true}) response: Response,@Query('page') page = '1',@Query('search') search = '',@Query('source') source = 'all',@Query('visibility') visibility = 'all', @Query('pageSize') pageSize?: string, @Query('refresh') refresh = '0') {
+    if ((pageSize !== undefined && !['10','25','50','100'].includes(pageSize)) || !['0','1'].includes(refresh)) throw new BadRequestException('Invalid pagination options.')
+    try { return await this.rideWithGps.listRoutes(request.headers.cookie,typeof page === 'string' ? Number(page) : NaN,search,source,visibility,pageSize === undefined ? 100 : Number(pageSize),refresh === '1',pageSize !== undefined, typeof request.headers['x-erp-account'] === 'string' ? request.headers['x-erp-account'] : undefined) }
+    catch (error) { if (error instanceof UnauthorizedException) { this.rideWithGps.invalidateSnapshots(request.headers.cookie); response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()) } throw error }
   }
   @Header('Cache-Control','no-store')
   @Get('routes/:id')
   async route(@Req() request: Request,@Res({passthrough:true}) response: Response,@Param('id') id: string) {
     await this.rideWithGps.assertWorkspace(request.headers.cookie, typeof request.headers['x-erp-account'] === 'string' ? request.headers['x-erp-account'] : undefined)
     try { return await this.rideWithGps.getRoute(request.headers.cookie,Number(id)) }
-    catch (error) { if (error instanceof UnauthorizedException) response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()); throw error }
+    catch (error) { if (error instanceof UnauthorizedException) { this.rideWithGps.invalidateSnapshots(request.headers.cookie); response.append('Set-Cookie',this.rideWithGps.clearSessionCookie()) } throw error }
   }
   @Header('Cache-Control','no-store')
   @Post('disconnect')
@@ -75,6 +75,7 @@ export class RideWithGpsController {
         if (!(error instanceof HttpException) || ![429, 502, 503, 504].includes(error.getStatus())) throw error
       }
     }
+    this.rideWithGps.invalidateSnapshots(cookie)
     response.setHeader('Set-Cookie',this.rideWithGps.clearSessionCookie())
     return response.json({connected:false,revoked})
   }

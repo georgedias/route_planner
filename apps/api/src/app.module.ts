@@ -1,3 +1,4 @@
+import { VersionController } from './version/version.controller'
 import { Module } from '@nestjs/common'
 import { ConfigModule, ConfigService } from '@nestjs/config'
 import { TypeOrmModule } from '@nestjs/typeorm'
@@ -34,6 +35,7 @@ const databaseModules = process.env.DATABASE_URL
   : []
 
 @Module({
+  controllers: [VersionController],
   imports: [
     configModule,
     ...databaseModules,

@@ -349,3 +349,59 @@ test('disconnect preserves account mismatch safeguard', async () => {
   assert.equal(r.headers['Set-Cookie'], undefined)
   assert.equal(calls.length, 1)
 })
+
+test('configurable page sizes and verified snapshot reuse', async () => {
+  const h = await session()
+  handler = u => u.includes('/users/current') ? json({user:{id:1,name:'Test'}}) : json(account(Array.from({length:26},(_,i)=>row(i+1,String(i+1).padStart(2,'0')))))
+  const first = await s.listRoutes(h,1,'','account','all',10,false,true)
+  assert.equal(first.routes.length,10)
+  const second = await s.listRoutes(h,2,'','account','all',25,false,true)
+  assert.equal(second.routes.length,1)
+  assert.equal(calls.filter(([u])=>u.includes('/routes.json')).length,1)
+  await s.listRoutes(h,1,'','account','all',25,true,true)
+  assert.equal(calls.filter(([u])=>u.includes('/routes.json')).length,2)
+  await assert.rejects(s.listRoutes(h,1,'','account','all',11),status(400))
+})
+
+test('snapshot coalesces concurrent pages and revalidates identity on hits', async () => {
+  const h = await session()
+  let release, started
+  const ready = new Promise(resolve => { started = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  handler = async u => {
+    if (u.includes('/users/current')) return json({user:{id:1}})
+    started(); await gate; return json(account([row(1,'Alpha'),row(2,'Beta')]))
+  }
+  const a = s.listRoutes(h,1,'','account','all',10,false,true,'1')
+  await ready
+  const b = s.listRoutes(h,1,'Beta','account','all',25,false,true,'1')
+  release()
+  assert.equal((await a).routes.length,2)
+  assert.equal((await b).routes.length,1)
+  assert.equal(calls.filter(([u])=>u.includes('/routes.json')).length,1)
+  await assert.rejects(s.listRoutes(h,1,'','account','all',25,false,true,'2'),status(401))
+})
+test('snapshot expiry, session isolation and disconnect invalidation', async () => {
+  const h = await session(), other = await session()
+  handler = u => u.includes('/users/current') ? json({user:{id:1}}) : json(account([row(1,'Alpha')]))
+  const load = cookie => s.listRoutes(cookie,1,'','account','all',25,false,true,'1')
+  await load(h); await load(other); await load(h)
+  assert.equal(calls.filter(([u])=>u.includes('/routes.json')).length,2)
+  now += 60001; await load(h)
+  s.invalidateSnapshots(h); await load(h)
+  assert.equal(calls.filter(([u])=>u.includes('/routes.json')).length,4)
+  handler = () => json({},401)
+  await assert.rejects(load(h),status(401))
+})
+test('in-flight invalidation prevents snapshot resurrection', async () => {
+  const h = await session()
+  let release, started
+  const ready = new Promise(resolve => { started = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  handler = async u => { if (u.includes('/users/current')) return json({user:{id:1}}); started(); await gate; return json(account([row(1,'Alpha')])) }
+  const pending = s.listRoutes(h,1,'','account','all',25,false,true,'1')
+  await ready; s.invalidateSnapshots(h); release()
+  await assert.rejects(pending,status(401))
+  await s.listRoutes(h,1,'','account','all',25,false,true,'1')
+  assert.equal(calls.filter(([u])=>u.includes('/routes.json')).length,2)
+})

@@ -312,6 +312,7 @@ export const useRouteStore = defineStore('route', () => {
     return true
   }
   function removeCheckpoint(id: string) {
+    if (route.value.checkpoints.some(c => c.id === id && c.type === 'finish')) return
     route.value.checkpoints = route.value.checkpoints.filter((c) => c.id !== id)
   }
   function updateCheckpoint(cp: RouteCheckpoint) {

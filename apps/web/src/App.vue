@@ -1259,6 +1259,8 @@
     }
     const updated = { ...draft, name: draft.name.trim() }
     if (updated.type === 'finish') updated.distanceKm = store.route.targetDistanceKm
+    if (updated.type !== 'finish' && updated.distanceKm !== store.route.checkpoints.find(cp => cp.id === updated.id)?.distanceKm) updated.coordinates = undefined
+    if (updated.type !== 'finish' && updated.distanceKm >= store.route.targetDistanceKm) { checkpointEditorError.value = 'Checkpoint must precede Finish.'; return }
     store.updateCheckpoint(updated)
     checkpointEditorError.value = ''
     store.setNotice(`${typeLabel(updated.type)} “${updated.name}” updated.`)
@@ -2030,7 +2032,7 @@
           <div>
             <span class="section-label">ROUTE PLANNING</span>
             <h2 id="checkpoint-editor-title">{{ creatingCheckpoint ? "Add checkpoint" : "Edit checkpoint" }}</h2>
-            <p>Configure every planning value for this checkpoint.</p>
+            <p>Configure every planning value for this checkpoint. Planning-only changes preserve course geometry. External routing is not enabled.</p>
           </div>
           <button class="modal-close" aria-label="Close editor" @click="closeEditor">×</button>
         </div>

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { RoutePlan } from '../types/route'
 import { validateModificationDraft, initializeModificationDraft, type MapModificationSelection, type ModificationMode } from '../services/routeModificationDraft'
+
+import { selectAnchorCandidates, validateAnchorSelection, type RouteAnchor } from '../services/routeAnchors'
 
 interface Place { id: string; name: string | null; longitude: number; latitude: number }
 const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null }>()
@@ -22,6 +24,19 @@ const destination = computed(() => {
   return { latitude: Number(latitude.value), longitude: Number(longitude.value) }
 })
 const error = computed(() => JSON.stringify(props.route) !== initialRoute ? 'The active route changed. Close and reopen this dialog.' : validateModificationDraft(props.route, { mode: mode.value, checkpointId: checkpointId.value, destination: destination.value }))
+const anchorResult = computed(() => {
+  if (error.value) return { candidates: null, error: null }
+  try { return { candidates: selectAnchorCandidates(props.route, checkpointId.value, mode.value), error: null } }
+  catch (e) { return { candidates: null, error: e instanceof Error ? e.message : 'Unable to select anchors.' } }
+})
+const departureIndex = ref(-1)
+const rejoinIndex = ref(-1)
+watch(anchorResult, result => {
+  departureIndex.value = result.candidates?.recommendedDeparture ?? -1
+  rejoinIndex.value = result.candidates?.recommendedRejoin ?? -1
+}, { immediate: true })
+const anchorError = computed(() => anchorResult.value.candidates ? validateAnchorSelection(anchorResult.value.candidates, mode.value, departureIndex.value, mode.value === 'out-and-back' ? departureIndex.value : rejoinIndex.value) : anchorResult.value.error)
+const anchorLabel = (a: RouteAnchor) => `${props.formatDistance(a.distanceKm, 2)} ${props.unit} · point ${a.index + 1} (${a.coordinates[1].toFixed(5)}, ${a.coordinates[0].toFixed(5)})`
 onMounted(() => dialog.value?.showModal())
 </script>
 
@@ -49,9 +64,18 @@ onMounted(() => dialog.value?.showModal())
       <label class="full-field">Modification mode
         <select v-model="mode"><option value="out-and-back">Out and back</option><option value="reroute">Localized reroute</option></select>
       </label>
+      <template v-if="anchorResult.candidates">
+        <label class="full-field">Departure anchor
+          <select v-model.number="departureIndex"><option v-for="a in anchorResult.candidates.departure" :key="a.index" :value="a.index">{{ anchorLabel(a) }}</option></select>
+        </label>
+        <label v-if="mode === 'reroute'" class="full-field">Rejoin anchor
+          <select v-model.number="rejoinIndex"><option v-for="a in anchorResult.candidates.rejoin" :key="a.index" :value="a.index">{{ anchorLabel(a) }}</option></select>
+        </label>
+        <div class="modal-field-note full-field">Anchors are original route points, identified by traversal distance and point number. Recommendations use the selected checkpoint position.</div>
+      </template>
       <div class="modal-field-note full-field"><strong>{{ mode === 'out-and-back' ? 'Return to the same route location' : 'Rejoin the route farther ahead' }}</strong>Original geometry outside the modified segment will be preserved. Preview and apply are not available in this increment.</div>
     </div>
-    <div class="modal-field-note draft-status" role="status">{{ error || 'Configuration valid. Anchor selection and preview are not available yet.' }}</div>
+    <div class="modal-field-note draft-status" role="status">{{ error || anchorError || 'Configuration and anchors valid. Route calculation and preview are not available yet.' }}</div>
     <div class="modal-actions"><button type="button" class="secondary-btn" @click="dialog?.close()">Cancel</button></div>
   </dialog>
 </template>

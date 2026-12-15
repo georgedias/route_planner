@@ -8,7 +8,7 @@ test('bad anchor rejected',()=>{const s=segment();s.coordinates[0]=[1,1];assert.
 test('invalid elevation rejected',()=>{const s=segment();s.elevations[1]=Infinity;assert.throws(()=>proposeSegment(route(),s),/Invalid/)});
 test('overlapping checkpoint rejected',()=>{const r=route();r.checkpoints.push({id:'x',type:'rest',distanceKm:distanceKm([0,0],[.01,0])});assert.throws(()=>proposeSegment(r,segment()),/overlaps/)});
 
-const {validateModificationDraft}=require('./rwgps-ts-loader.cjs').loadTs(path.resolve(__dirname,'../apps/web/src/services/routeModificationDraft.ts'));
+const {validateModificationDraft,initializeModificationDraft}=require('./rwgps-ts-loader.cjs').loadTs(path.resolve(__dirname,'../apps/web/src/services/routeModificationDraft.ts'));
 const editableRoute=()=>{const r=route();r.checkpoints.push({id:'x',type:'rest',distanceKm:1});return r};
 const draft=()=>({mode:'out-and-back',checkpointId:'x',destination:{latitude:0,longitude:0}});
 test('modification draft accepts both modes without changing route',()=>{const r=editableRoute(),before=JSON.stringify(r);for(const mode of ['out-and-back','reroute']) assert.equal(validateModificationDraft(r,{...draft(),mode}),null);assert.equal(JSON.stringify(r),before)});
@@ -17,3 +17,7 @@ test('modification draft rejects finish and missing checkpoint',()=>{for(const c
 test('modification draft rejects missing destination',()=>assert.match(validateModificationDraft(editableRoute(),{...draft(),destination:null}),/destination/));
 test('modification draft rejects invalid coordinates',()=>{for(const destination of [{latitude:91,longitude:0},{latitude:0,longitude:-181},{latitude:NaN,longitude:0},{latitude:0,longitude:Infinity}]) assert.match(validateModificationDraft(editableRoute(),{...draft(),destination}),/destination/)});
 test('modification draft rejects route without geometry',()=>assert.match(validateModificationDraft({...editableRoute(),coordinates:[]},draft()),/Load a route/));
+
+test('map selection initializes both modes and exact destination id',()=>{const places=[{id:'a'},{id:'b'}];for(const mode of ['out-and-back','reroute']) assert.deepEqual(initializeModificationDraft(places,{placeId:'b',mode}),{mode,source:'discovery',placeId:'b'})});
+test('missing map selection falls back without selecting another place',()=>assert.deepEqual(initializeModificationDraft([{id:'a'}],{placeId:'gone',mode:'reroute'}),{mode:'out-and-back',source:'discovery',placeId:''}));
+test('manual dialog initialization resets previous selection',()=>{assert.deepEqual(initializeModificationDraft([{id:'a'}]),{mode:'out-and-back',source:'discovery',placeId:''});assert.deepEqual(initializeModificationDraft([]),{mode:'out-and-back',source:'custom',placeId:''})});

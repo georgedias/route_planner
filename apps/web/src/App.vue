@@ -18,12 +18,21 @@
   // The route store is the single source of truth for the current route and its checkpoints.
   // It is persisted to local storage and restored on page load.   
 
+  import type { MapModificationSelection, ModificationMode } from './services/routeModificationDraft'
   import { buildMetadata } from './buildMetadata'
   import { formatElevation, elevationStats, elevationDistances, nearestElevationIndex } from './utils/elevationUnits'
   const HelpPage = defineAsyncComponent(() => import('./components/HelpPage.vue'))
   const AboutDialog = defineAsyncComponent(() => import('./components/AboutDialog.vue'))
   const RouteModificationDialog = defineAsyncComponent(() => import('./components/RouteModificationDialog.vue'))
   const routeModificationOpen = ref(false)
+  const routeModificationSelection = ref<MapModificationSelection | null>(null)
+  let discoveryPopup: maplibregl.Popup | null = null
+  function closeDiscoveryPopup() { discoveryPopup?.remove(); discoveryPopup = null }
+  function openRouteModification(selection: MapModificationSelection | null = null) {
+    closeDiscoveryPopup()
+    routeModificationSelection.value = selection
+    routeModificationOpen.value = true
+  }
   const aboutOpen = ref(false)
   const store = useRouteStore()
   const settings = useAppSettingsStore()
@@ -947,6 +956,42 @@
     }
   }
 
+  function showDiscoveryPopup(placeId: string) {
+    const place = poiResults.value.find(p => p.id === placeId)
+    if (!map || !place) return
+    closeDiscoveryPopup()
+    const content = document.createElement('div')
+    content.className = 'route-discovery-menu panel'
+    const addText = (tag: string, value: string, className: string) => {
+      const element = document.createElement(tag)
+      element.className = className
+      element.textContent = value
+      content.append(element)
+    }
+    addText('strong', place.name || 'Unnamed place', 'poi-result-title')
+    addText('div', poiCategoryLabels[place.category], 'poi-result-category')
+    addText('div', `${displayDistance(place.distanceFromRouteKm, 2)} ${unitLabel.value} from route · ${displayDistance(place.distanceAlongRouteKm, 1)} ${unitLabel.value} along route`, 'poi-result-meta')
+    if (place.tags.opening_hours) addText('div', `Mapped hours: ${place.tags.opening_hours}`, 'poi-result-meta')
+    const canModify = store.route.coordinates.length >= 2 && store.route.checkpoints.some(cp => cp.type !== 'finish')
+    const actions: [ModificationMode, string][] = [['out-and-back', 'Add out and back'], ['reroute', 'Add localized reroute']]
+    for (const [mode, label] of actions) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'secondary-btn'
+      button.textContent = label
+      button.disabled = !canModify
+      button.setAttribute('aria-haspopup', 'dialog')
+      button.addEventListener('click', () => {
+        if (poiResults.value.some(p => p.id === placeId)) openRouteModification({ placeId, mode })
+      })
+      content.append(button)
+    }
+    if (!canModify) addText('div', 'Add a non-finish checkpoint first.', 'poi-result-meta')
+    discoveryPopup = new maplibregl.Popup({ className: 'route-discovery-popup', closeOnClick: false, maxWidth: '300px', offset: 12 })
+      .setLngLat([place.longitude, place.latitude]).setDOMContent(content).addTo(map)
+  }
+  watch(poiResults, closeDiscoveryPopup, { flush: 'sync' })
+
   // Push current reactive route/checkpoint data into the existing MapLibre sources.
   function refreshMap() {
     if (!map || !mapReady.value) return
@@ -1063,7 +1108,9 @@
         map.on('click', (e) => {
           if (!map || store.route.coordinates.length < 2) return
           // Clicking a discovered place selects that marker; it must not also add a split.
-          if (map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] }).length) return
+          const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
+          if (discovered) { showDiscoveryPopup(String(discovered.properties.id)); return }
+          closeDiscoveryPopup()
           const hit = map.queryRenderedFeatures(e.point, { layers: ['checkpoint-circles'] })[0]
           if (hit) {
             const checkpoint = store.route.checkpoints.find((cp) => cp.id === hit.properties.id)
@@ -1078,6 +1125,14 @@
           )
           const km = Number(nearest.properties.location)
           requestCheckpoint('split', km, undefined, true)
+        })
+        map.on('contextmenu', (e) => {
+          if (!map) return
+          const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
+          if (!discovered) return
+          e.preventDefault()
+          e.originalEvent.preventDefault()
+          showDiscoveryPopup(String(discovered.properties.id))
         })
         const bounds = new maplibregl.LngLatBounds()
         store.route.coordinates.forEach((c) => bounds.extend(c))
@@ -1318,12 +1373,12 @@
     initMap()
     if (new URLSearchParams(window.location.search).has('rwgps')) void openRideWithGps()
   })
-  onBeforeUnmount(() => map?.remove())
+  onBeforeUnmount(() => { closeDiscoveryPopup(); map?.remove() })
 </script>
 
 <template>
   <div class="app-shell">
-    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :format-distance="displayDistance" :unit="unitLabel" @close="routeModificationOpen = false" />
+    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="routeModificationOpen = false" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
@@ -1776,7 +1831,7 @@
         <div class="sidebar-foot">
           <span>ROUTE GEOMETRY</span><strong>Preserve original roads</strong
           ><small>Relocate an existing checkpoint via a route detour.</small>
-          <button type="button" class="secondary-btn" style="width: 100%; margin-top: 10px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || !store.route.checkpoints.some(cp => cp.type !== 'finish')" @click="routeModificationOpen = true">Modify Route</button>
+          <button type="button" class="secondary-btn" style="width: 100%; margin-top: 10px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || !store.route.checkpoints.some(cp => cp.type !== 'finish')" @click="openRouteModification()">Modify Route</button>
         </div>
       </aside>
 
@@ -1795,7 +1850,7 @@
               the imported route. The map still shows the original track.</span
             >
           </div>
-          <div class="map-help">Click route to add a checkpoint</div>
+          <div class="map-help">Click route to add a checkpoint · Click a discovered place to modify route</div>
         </div>
         <div class="elevation-panel panel">
           <div class="panel-heading">

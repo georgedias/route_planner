@@ -15,3 +15,13 @@ export function validateModificationDraft(route: RoutePlan, draft: ModificationD
   if (!point || !Number.isFinite(point.latitude) || !Number.isFinite(point.longitude) || Math.abs(point.latitude) > 90 || Math.abs(point.longitude) > 180) return 'Select a discovered place or enter valid destination coordinates.'
   return null
 }
+
+export interface MapModificationSelection { placeId: string; mode: ModificationMode }
+export function initializeModificationDraft(places: readonly { id: string }[], selection?: MapModificationSelection | null) {
+  const selected = selection && places.some(place => place.id === selection.placeId) ? selection : null
+  return {
+    mode: selected?.mode === 'reroute' ? 'reroute' as const : 'out-and-back' as const,
+    source: places.length ? 'discovery' as const : 'custom' as const,
+    placeId: selected?.placeId ?? '',
+  }
+}

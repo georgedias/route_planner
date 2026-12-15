@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { RoutePlan } from '../types/route'
-import { validateModificationDraft, type ModificationMode } from '../services/routeModificationDraft'
+import { validateModificationDraft, initializeModificationDraft, type MapModificationSelection, type ModificationMode } from '../services/routeModificationDraft'
 
 interface Place { id: string; name: string | null; longitude: number; latitude: number }
-const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string }>()
+const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null }>()
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
-const mode = ref<ModificationMode>('out-and-back')
+const initial = initializeModificationDraft(props.places, props.selection)
+const mode = ref<ModificationMode>(initial.mode)
 const checkpointId = ref('')
-const source = ref<'discovery' | 'custom'>(props.places.length ? 'discovery' : 'custom')
-const placeId = ref('')
+const source = ref<'discovery' | 'custom'>(initial.source)
+const placeId = ref(initial.placeId)
 const latitude = ref('')
 const longitude = ref('')
 const checkpoints = computed(() => props.route.checkpoints.filter(cp => cp.type !== 'finish'))

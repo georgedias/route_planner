@@ -1300,3 +1300,11 @@ td:first-child {
   opacity: .6;
   cursor: not-allowed;
 }
+
+/* Map-driven route modification uses the same panel and button styles as the planner. */
+.route-discovery-popup .maplibregl-popup-content { background: #142438; color: #e8eef6; padding: 0; border-radius: 8px; }
+.route-discovery-popup .maplibregl-popup-close-button { color: #e8eef6; font-size: 20px; padding: 2px 8px; }
+.route-discovery-popup .maplibregl-popup-tip { border-top-color: #142438; border-bottom-color: #142438; }
+.route-discovery-menu.panel { display: grid; gap: 8px; padding: 14px 24px 14px 14px; min-width: 210px; }
+.route-discovery-menu .secondary-btn { text-align: left; }
+.route-discovery-menu .secondary-btn:disabled { opacity: .5; cursor: not-allowed; }

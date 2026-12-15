@@ -36,7 +36,8 @@
     "test:report": "npm run test:coverage > rwgps-workflow-test-results.txt 2>&1",
     "verify": "npm run typecheck && npm test && npm run build",
     "test:integration": "node --test scripts/test-rwgps-integration.cjs",
-    "test:persistence": "node --test scripts/test-active-route-persistence.cjs"
+    "test:persistence": "node --test scripts/test-active-route-persistence.cjs",
+    "test:route-update": "node --test scripts/test-route-update.cjs"
   },
   "devDependencies": {
     "prettier": "^3.6.2",

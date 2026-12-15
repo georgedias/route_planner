@@ -22,6 +22,8 @@
   import { formatElevation, elevationStats, elevationDistances, nearestElevationIndex } from './utils/elevationUnits'
   const HelpPage = defineAsyncComponent(() => import('./components/HelpPage.vue'))
   const AboutDialog = defineAsyncComponent(() => import('./components/AboutDialog.vue'))
+  const RouteModificationDialog = defineAsyncComponent(() => import('./components/RouteModificationDialog.vue'))
+  const routeModificationOpen = ref(false)
   const aboutOpen = ref(false)
   const store = useRouteStore()
   const settings = useAppSettingsStore()
@@ -1321,6 +1323,7 @@
 
 <template>
   <div class="app-shell">
+    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :format-distance="displayDistance" :unit="unitLabel" @close="routeModificationOpen = false" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
@@ -1772,7 +1775,8 @@
         </div>
         <div class="sidebar-foot">
           <span>ROUTE GEOMETRY</span><strong>Preserve original roads</strong
-          ><small>Rerouting will be an optional future feature.</small>
+          ><small>Relocate an existing checkpoint via a route detour.</small>
+          <button type="button" class="secondary-btn" style="width: 100%; margin-top: 10px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || !store.route.checkpoints.some(cp => cp.type !== 'finish')" @click="routeModificationOpen = true">Modify Route</button>
         </div>
       </aside>
 

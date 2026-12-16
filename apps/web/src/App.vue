@@ -18,7 +18,7 @@
   // The route store is the single source of truth for the current route and its checkpoints.
   // It is persisted to local storage and restored on page load.   
 
-  import type { MapModificationSelection, ModificationMode } from './services/routeModificationDraft'
+  import type { MapModificationSelection, ModificationMode, ModificationDraft } from './services/routeModificationDraft'
   import { mapDestination, type CustomDestination } from './services/customDestinationSelection'
   import { buildRoutePreview, type PreviewVisibility } from './services/routePreview'
   import type { CalculationResult } from './services/routeCalculation'
@@ -103,6 +103,22 @@
   const aboutOpen = ref(false)
   const store = useRouteStore()
   watch(() => JSON.stringify(store.route), () => { if (selectingDestination.value) closeRouteModification() }, { flush: 'sync' })
+  function applyModification(draft: ModificationDraft, result: CalculationResult) {
+    try { store.applyRouteModification(draft, result); closeRouteModification() }
+    catch (e) { store.error = e instanceof Error ? e.message : 'Unable to apply route modification.' }
+  }
+  function undoModification() {
+    try { store.undoRouteModification() }
+    catch (e) { store.error = e instanceof Error ? e.message : 'Unable to undo route modification.' }
+  }
+  const elevationExpanded = ref(false)
+  const elevationPreferenceKey = 'endurance-route-planner:elevation-expanded'
+  try { elevationExpanded.value = localStorage.getItem(elevationPreferenceKey) === 'true' } catch { /* preference is optional */ }
+  function toggleElevation() {
+    elevationExpanded.value = !elevationExpanded.value
+    profileIndex.value = null
+    try { localStorage.setItem(elevationPreferenceKey, String(elevationExpanded.value)) } catch { /* preference is optional */ }
+  }
   const settings = useAppSettingsStore()
   const demoRouteSnapshot = inject<string>('erp-demo-route')
   const demoWarningOpen = ref(false)
@@ -1454,7 +1470,7 @@
 
 <template>
   <div class="app-shell">
-    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
+    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
@@ -1929,11 +1945,15 @@
           <div class="map-help">{{ selectingDestination ? 'SELECT DESTINATION · Click map to position the marker' : routePreview ? 'TEST PREVIEW · Pan and zoom to inspect' : 'Click route to add a checkpoint · Click a discovered place to modify route' }}</div>
         </div>
         <div id="route-preview-panel" v-show="routePreview || selectingDestination"></div>
+        <div v-if="store.canUndoModification" class="panel elevation-panel"><button type="button" class="secondary-btn" :disabled="routeModificationOpen" @click="undoModification">Undo route modification</button></div>
         <div class="elevation-panel panel">
-          <div class="panel-heading">
-            ⌁ Elevation profile
-            <span class="muted">{{ formatElevation(elevationGain, unitLabel) }} estimated gain</span>
-          </div>
+          <button type="button" class="panel-heading elevation-toggle" :aria-expanded="elevationExpanded" aria-controls="elevation-profile-body" @click="toggleElevation">
+            <span>⌁ Elevation profile</span><span class="muted">{{ elevationExpanded ? 'Collapse' : 'Expand' }} {{ elevationExpanded ? '▴' : '▾' }}</span>
+          </button>
+          <div class="elevation-summary"><span>Gain <strong>{{ formatElevation(elevationGain, unitLabel) }}</strong></span><span>Loss <strong>{{ formatElevation(elevationSummary.loss, unitLabel) }}</strong></span><span>Min <strong>{{ formatElevation(elevationSummary.min, unitLabel) }}</strong></span><span>Max <strong>{{ formatElevation(elevationSummary.max, unitLabel) }}</strong></span></div>
+          <div v-if="!elevationPath" class="empty-chart">Elevation data is not available in this route file.</div>
+          <div v-else-if="store.route.elevations.some(v => v === null)" class="muted elevation-warning">Elevation incomplete — gain and loss are partial estimates.</div>
+          <div id="elevation-profile-body" v-show="elevationExpanded">
           <div v-if="elevationPath" class="elevation-chart">
             <svg viewBox="0 0 1000 180" preserveAspectRatio="none" tabindex="0" aria-label="Elevation profile. Use arrow keys to inspect points." @pointermove="selectElevation" @pointerdown="selectElevation" @pointerleave="profileIndex = null" @keydown.left.prevent="stepElevation(-1)" @keydown.right.prevent="stepElevation(1)">
               <defs>
@@ -1953,7 +1973,6 @@
               <g v-if="profilePoint"><line :x1="profilePoint.x" :x2="profilePoint.x" y1="0" y2="180" stroke="currentColor" vector-effect="non-scaling-stroke"/><circle :cx="profilePoint.x" :cy="profilePoint.y" r="5" fill="#4cdb9a"/></g>
             </svg>
             <div class="chart-axis chart-inspection" aria-live="polite"><span v-if="profilePoint">{{ displayDistance(profilePoint.distance) }} {{ unitLabel }} · {{ formatElevation(profilePoint.value, unitLabel) }}</span><span v-else-if="profileIndex !== null">Elevation unavailable at this point</span><span v-else>Hover or use arrow keys to inspect elevation</span></div>
-            <div class="chart-axis chart-statistics"><span>Min {{ formatElevation(elevationSummary.min, unitLabel) }}</span><span>Max {{ formatElevation(elevationSummary.max, unitLabel) }}</span><span>Loss {{ formatElevation(elevationSummary.loss, unitLabel) }}</span></div>
             <div class="chart-axis chart-distance">
               <span>0 {{ unitLabel }}</span
               ><span>{{ displayDistance(store.distanceKm * 0.25, 0) }} {{ unitLabel }}</span
@@ -1962,7 +1981,7 @@
               ><span>{{ displayDistance(store.distanceKm, 0) }} {{ unitLabel }}</span>
             </div>
           </div>
-          <div v-else class="empty-chart">Elevation data is not available in this route file.</div>
+          </div>
         </div>
         <div class="table-panel panel">
           <div class="panel-heading checkpoint-table-heading">

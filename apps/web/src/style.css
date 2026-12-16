@@ -1308,3 +1308,10 @@ td:first-child {
 .route-discovery-menu.panel { display: grid; gap: 8px; padding: 14px 24px 14px 14px; min-width: 210px; }
 .route-discovery-menu .secondary-btn { text-align: left; }
 .route-discovery-menu .secondary-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+.elevation-toggle { width: 100%; background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; font-family: inherit; }
+.elevation-toggle:focus-visible { outline: 2px solid #51b8ff; outline-offset: 4px; }
+.elevation-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; font-size: 11px; color: #8da3b8; }
+.elevation-summary strong { display: block; color: #f0f5fb; margin-top: 4px; font-size: 13px; }
+.elevation-warning { margin-top: 8px; }
+#elevation-profile-body { margin-top: 12px; }

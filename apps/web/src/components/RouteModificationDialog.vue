@@ -6,7 +6,7 @@ import { reconciliationDistanceSummary } from '../services/routeReconciliationSu
 import { reconcileRouteModification } from '../services/routeReconciliation'
 import type { PreviewVisibility } from '../services/routePreview'
 import type { RoutePlan } from '../types/route'
-import { validateModificationDraft, initializeModificationDraft, type MapModificationSelection, type ModificationMode } from '../services/routeModificationDraft'
+import { validateModificationDraft, initializeModificationDraft, type MapModificationSelection, type ModificationMode, type ModificationDraft } from '../services/routeModificationDraft'
 
 import { closestEligibleCheckpoint, selectAnchorCandidates, validateAnchorSelection, type RouteAnchor } from '../services/routeAnchors'
 
@@ -14,7 +14,7 @@ import { calculateRouteModification, deterministicTestProvider, type Calculation
 
 interface Place { id: string; name: string | null; longitude: number; latitude: number }
 const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null; mapReady: boolean; selectingDestination: boolean; selectedDestination: CustomDestination | null }>()
-const emit = defineEmits<{ close: []; preview: [result: CalculationResult | null]; visibility: [value: PreviewVisibility]; startSelection: []; stopSelection: [] }>()
+const emit = defineEmits<{ close: []; preview: [result: CalculationResult | null]; visibility: [value: PreviewVisibility]; startSelection: []; stopSelection: []; apply: [draft: ModificationDraft, result: CalculationResult] }>()
 const previewing = ref(false)
 function startSelection() {
   if (!props.mapReady || source.value !== 'custom' || previewing.value || props.selectingDestination) return
@@ -108,6 +108,10 @@ const distanceSummary = computed(() => reconciliation.value.value ? reconciliati
 function signedDistance(km: number) {
   const magnitude = props.formatDistance(Math.abs(km), 2)
   return `${Number(magnitude.replace(/,/g, '')) === 0 ? '' : km > 0 ? '+' : km < 0 ? '−' : ''}${magnitude}`
+}
+function applyPreview() {
+  if (!previewing.value || !calculation.value || calculation.value.providerKind !== 'production' || !reconciliation.value.value || !destination.value) return
+  emit('apply', { checkpointId: checkpointId.value, mode: mode.value, destination: { longitude: destination.value.longitude, latitude: destination.value.latitude } }, calculation.value)
 }
 const calculationError = ref('')
 const calculating = ref(false)
@@ -233,7 +237,7 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
   </Teleport>
   <Teleport to="#route-preview-panel" v-if="previewing && calculation">
     <section class="panel preview-panel" aria-label="Route modification preview">
-      <div class="result-heading"><strong>Route modification preview</strong><span class="preview-tag">TEST PREVIEW</span></div>
+      <div class="result-heading"><strong>Route modification preview</strong><span class="preview-tag">{{ calculation.providerKind === 'test' ? 'TEST PREVIEW' : 'PRODUCTION PREVIEW' }}</span></div>
       <p>{{ mode === 'out-and-back' ? 'Out and back' : 'Localized reroute' }} · {{ source === 'discovery' ? places.find(p => p.id === placeId)?.name || 'Discovered place' : 'Custom destination' }}</p>
       <div class="summary-heading">Segment calculation</div>
       <dl class="calculation-values">
@@ -264,7 +268,9 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
         <label><input type="checkbox" v-model="visibility.markers"/> Anchor and destination markers</label>
       </div>
       <div class="route-unchanged"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6z"/><path d="m8 12 3 3 5-6"/></svg>Active route unchanged.</div>
-      <p>Test geometry only — not a navigable cycling route. Route editing on the map is paused during preview.</p>
+      <p v-if="calculation.providerKind === 'test'">Test geometry only — not a navigable cycling route. Production routing is required to apply.</p>
+      <p>Route editing on the map is paused during preview.</p>
+      <button type="button" class="primary-btn" style="width:100%" :disabled="calculation.providerKind !== 'production' || !reconciliation.value" @click="applyPreview">{{ calculation.providerKind === 'test' ? '🔒 ' : '' }}Apply route modification</button>
       <div class="modal-actions"><button type="button" class="primary-btn" @click="editPreview">Edit modification</button><button type="button" class="secondary-btn" @click="cancelPreview">Cancel preview</button></div>
     </section>
   </Teleport>

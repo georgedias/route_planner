@@ -1,9 +1,12 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { along, length, lineString, nearestPointOnLine } from '@turf/turf'
 import type { DistanceUnit, Position, RouteCheckpoint, RoutePlan } from '../types/route'
 import { parseRouteFile } from '../services/routeFiles'
 import { KM_PER_MILE } from '../config/appConfig'
+import { prepareRouteApplication, prepareRouteUndo, type RouteUndo } from '../services/routeTransaction'
+import type { ModificationDraft } from '../services/routeModificationDraft'
+import type { CalculationResult } from '../services/routeCalculation'
 import { useAppSettingsStore } from './settingsStore'
 
 /*
@@ -403,11 +406,32 @@ export const useRouteStore = defineStore('route', () => {
       error.value = e instanceof Error ? e.message : 'Unable to import this route.'
     }
   }
+  const undoSnapshot = ref<RouteUndo | null>(null)
+  const canUndoModification = computed(() => !!undoSnapshot.value && JSON.stringify(route.value) === undoSnapshot.value.after)
+  watch(route, () => { if (undoSnapshot.value && !canUndoModification.value) undoSnapshot.value = null }, { deep: true, flush: 'sync' })
+  function applyRouteModification(draft: ModificationDraft, result: CalculationResult) {
+    const prepared = prepareRouteApplication(route.value, draft, result)
+    route.value = prepared.route
+    undoSnapshot.value = prepared.undo
+    error.value = ''
+    notice.value = 'Route modification applied. The active route will be autosaved.'
+  }
+  function undoRouteModification() {
+    if (!undoSnapshot.value) throw new Error('No route modification to undo.')
+    const original = prepareRouteUndo(route.value, undoSnapshot.value)
+    route.value = original
+    undoSnapshot.value = null
+    error.value = ''
+    notice.value = 'Original route restored. The active route will be autosaved.'
+  }
   function setNotice(message: string) {
     notice.value = message
   }
   return {
     route,
+    canUndoModification,
+    applyRouteModification,
+    undoRouteModification,
     notice,
     error,
     line,

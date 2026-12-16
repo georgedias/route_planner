@@ -30,6 +30,7 @@ async function bootstrapApplication() {
     routeStore.setNotice(`Restored “${route.name}” from this browser.`)
   }, message => routeStore.setNotice(message))
   const autosave = createActiveRouteAutosave(repository, () => routeStore.route, message => routeStore.setNotice(message))
+  routeStore.configureTransaction(autosave.commit)
   app.provide('erp-workspace-flush', async () => { await autosave.flush(); await repository.saveActiveRoute(routeStore.route) })
   watch(() => routeStore.route, autosave.schedule, { deep: true, flush: 'sync' })
   window.addEventListener('pagehide', () => { void autosave.flush() })

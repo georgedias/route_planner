@@ -12,6 +12,21 @@ import { closestEligibleCheckpoint, selectAnchorCandidates, validateAnchorSelect
 
 import { calculateRouteModification, deterministicTestProvider, type CalculationResult } from '../services/routeCalculation'
 
+import { API_BASE_URL } from '../config/runtimeMode'
+import { createProductionProvider } from '../services/productionRouting'
+const productionEnabled = ref(false)
+const routingStatus = ref('Checking production routing availability…')
+const provider = createProductionProvider(API_BASE_URL)
+const statusController = new AbortController()
+onMounted(async () => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/routing/status`, {credentials:'include',signal:statusController.signal})
+    if (!response.ok) throw new Error('Status unavailable')
+    productionEnabled.value = (await response.json()).enabled === true
+    routingStatus.value = productionEnabled.value ? 'OpenRouteService · road cycling. Short access links up to 50 m may be off-network.' : 'Production routing disabled. Test geometry cannot be applied.'
+  } catch { routingStatus.value = 'Production routing unavailable. Test geometry cannot be applied.' }
+})
+onBeforeUnmount(() => statusController.abort())
 interface Place { id: string; name: string | null; longitude: number; latitude: number }
 const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null; mapReady: boolean; selectingDestination: boolean; selectedDestination: CustomDestination | null }>()
 const emit = defineEmits<{ close: []; preview: [result: CalculationResult | null]; visibility: [value: PreviewVisibility]; startSelection: []; stopSelection: []; apply: [draft: ModificationDraft, result: CalculationResult] }>()
@@ -132,7 +147,7 @@ async function calculate() {
   controller = request
   calculating.value = true
   try {
-    const result = await calculateRouteModification(props.route, { checkpointId: checkpointId.value, mode: mode.value, destination: { longitude: destination.value.longitude, latitude: destination.value.latitude } }, departureIndex.value, mode.value === 'out-and-back' ? departureIndex.value : rejoinIndex.value, deterministicTestProvider, request.signal)
+    const result = await calculateRouteModification(props.route, { checkpointId: checkpointId.value, mode: mode.value, destination: { longitude: destination.value.longitude, latitude: destination.value.latitude } }, departureIndex.value, mode.value === 'out-and-back' ? departureIndex.value : rejoinIndex.value, productionEnabled.value ? provider : deterministicTestProvider, request.signal)
     if (controller === request && !request.signal.aborted) calculation.value = result
   } catch (e) {
     if (controller === request && !request.signal.aborted) calculationError.value = e instanceof Error ? e.message : 'Calculation failed.'
@@ -174,7 +189,7 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
         <strong>{{ mode === 'out-and-back' ? 'Return to the same route location' : 'Rejoin the route farther ahead' }}</strong>
         <div v-if="selectedDeparture" class="result-row"><span>{{ mode === 'out-and-back' ? 'Departure and return' : 'Departure' }}</span><span>{{ anchorLabel(selectedDeparture) }}</span></div>
         <div v-if="mode === 'reroute' && selectedRejoin" class="result-row"><span>Rejoin</span><span>{{ anchorLabel(selectedRejoin) }}</span></div>
-        <span>Original geometry outside the modified segment will be preserved. Preview is available after calculation. Apply is not available yet.</span>
+        <span>Original geometry outside the modified segment will be preserved. Preview is available after calculation. Apply requires a validated production route.</span>
       </div>
       <div v-if="anchorResult.candidates" class="full-field">
         <button type="button" class="anchor-toggle" :aria-expanded="advanced" aria-controls="advanced-route-anchors" @click="advanced = !advanced"><span>Advanced anchor settings</span><span aria-hidden="true">{{ advanced ? '▴' : '▾' }}</span></button>
@@ -190,12 +205,13 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
       </div>
     </div>
     <div class="modal-field-note draft-status" role="status">
-      <div class="result-heading"><svg class="warning-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg><strong>{{ error || anchorError || 'Configuration and anchors valid. Test calculation is available.' }}</strong></div>
-      <span>Test calculation only — straight-line geometry, not a navigable cycling route. Production routing is disabled.</span>
+      <div class="result-heading"><svg class="warning-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg><strong>{{ error || anchorError || 'Configuration and anchors valid.' }}</strong></div>
+      <span>{{ routingStatus }}</span>
     </div>
-    <div v-if="calculationError" class="modal-field-note" role="alert">{{ calculationError }}</div>
+    <div v-if="calculationError" class="modal-field-note routing-error" role="alert"><strong>Routing calculation failed</strong><div>{{ calculationError }}</div><div>Active route unchanged. Correct the issue and retry calculation.</div></div>
     <div v-if="calculation" class="modal-field-note calculation-panel" role="status">
-      <div class="result-heading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h2m4 0h2m-8 4h2m4 0h2"/></svg><strong>Test calculation result</strong></div>
+      <div class="result-heading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h2m4 0h2m-8 4h2m4 0h2"/></svg><strong>{{ calculation.providerKind === 'test' ? 'Test calculation result' : 'Road cycling calculation result' }}</strong></div>
+      <div v-if="calculation.warnings?.length" class="modal-field-note" role="status"><strong>Provider warnings</strong><div v-for="warning in calculation.warnings" :key="warning.code">{{ warning.message }} ({{ warning.code }})</div></div>
       <div class="summary-heading">Segment calculation</div>
       <dl class="calculation-values">
         <div class="result-row"><dt>Original segment</dt><dd>{{ formatDistance(calculation.originalKm, 2) }} {{ unit }}</dd></div>
@@ -220,7 +236,7 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
       <div v-else-if="reconciliation.error" class="modal-field-note" role="alert">Candidate not valid: {{ reconciliation.error }} Segment preview remains available for inspection only.</div>
       <div class="route-unchanged"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6z"/><path d="m8 12 3 3 5-6"/></svg><span>Active route unchanged.</span></div>
     </div>
-    <div class="modal-actions"><button v-if="calculating" type="button" class="secondary-btn" @click="invalidateCalculation()">Cancel calculation</button><button v-else type="button" class="primary-btn" :disabled="!!error || !!anchorError || !anchorResult.candidates" @click="calculate">Calculate test geometry</button><button v-if="calculation" type="button" class="primary-btn" @click="startPreview">Preview on map</button><button type="button" class="secondary-btn" @click="dialog?.close()">Cancel</button></div>
+    <div class="modal-actions"><button v-if="calculating" type="button" class="secondary-btn" @click="invalidateCalculation()">Cancel calculation</button><button v-else type="button" class="primary-btn" :disabled="!!error || !!anchorError || !anchorResult.candidates" @click="calculate">{{ productionEnabled ? 'Calculate cycling route' : 'Calculate test geometry' }}</button><button v-if="calculation" type="button" class="primary-btn" @click="startPreview">Preview on map</button><button type="button" class="secondary-btn" @click="dialog?.close()">Cancel</button></div>
   </dialog>
   <Teleport to="#route-preview-panel" v-if="selectingDestination">
     <section class="panel preview-panel" aria-label="Select custom destination">
@@ -239,6 +255,7 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
     <section class="panel preview-panel" aria-label="Route modification preview">
       <div class="result-heading"><strong>Route modification preview</strong><span class="preview-tag">{{ calculation.providerKind === 'test' ? 'TEST PREVIEW' : 'PRODUCTION PREVIEW' }}</span></div>
       <p>{{ mode === 'out-and-back' ? 'Out and back' : 'Localized reroute' }} · {{ source === 'discovery' ? places.find(p => p.id === placeId)?.name || 'Discovered place' : 'Custom destination' }}</p>
+      <div v-if="calculation.warnings?.length" class="modal-field-note" role="status"><strong>Provider warnings</strong><div v-for="warning in calculation.warnings" :key="warning.code">{{ warning.message }} ({{ warning.code }})</div></div>
       <div class="summary-heading">Segment calculation</div>
       <dl class="calculation-values">
         <div class="result-row"><dt>Original segment</dt><dd>{{ formatDistance(calculation.originalKm, 2) }} {{ unit }}</dd></div>
@@ -269,7 +286,7 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
       </div>
       <div class="route-unchanged"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6z"/><path d="m8 12 3 3 5-6"/></svg>Active route unchanged.</div>
       <p v-if="calculation.providerKind === 'test'">Test geometry only — not a navigable cycling route. Production routing is required to apply.</p>
-      <p>Route editing on the map is paused during preview.</p>
+      <p v-if="calculation.providerKind === 'production'">Road cycling · OpenRouteService. Short access links may be off-network; verify road access and safety.</p><p>Route editing on the map is paused during preview.</p>
       <button type="button" class="primary-btn" style="width:100%" :disabled="calculation.providerKind !== 'production' || !reconciliation.value" @click="applyPreview">{{ calculation.providerKind === 'test' ? '🔒 ' : '' }}Apply route modification</button>
       <div class="modal-actions"><button type="button" class="primary-btn" @click="editPreview">Edit modification</button><button type="button" class="secondary-btn" @click="cancelPreview">Cancel preview</button></div>
     </section>
@@ -288,6 +305,7 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
 .advanced-anchors { display: grid; gap: 10px; padding: 12px; border: 1px solid #344e63; border-radius: 7px; margin-top: 8px; }
 .result-heading, .route-unchanged { display: flex; align-items: center; gap: 8px; }
 .result-heading svg, .route-unchanged svg { width: 19px; height: 19px; flex: 0 0 19px; color: #9bc9ef; }
+.routing-error { border-color: #b66b60; color: #f4a09a; }
 .result-heading .warning-icon { color: #e8b75e; }
 .calculation-panel { margin-top: 12px; border-color: #48677e; padding: 14px; gap: 10px; font-size: 12px; }
 .calculation-panel strong { font-size: 13px; }

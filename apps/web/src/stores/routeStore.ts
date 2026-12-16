@@ -409,20 +409,30 @@ export const useRouteStore = defineStore('route', () => {
   const undoSnapshot = ref<RouteUndo | null>(null)
   const canUndoModification = computed(() => !!undoSnapshot.value && JSON.stringify(route.value) === undoSnapshot.value.after)
   watch(route, () => { if (undoSnapshot.value && !canUndoModification.value) undoSnapshot.value = null }, { deep: true, flush: 'sync' })
-  function applyRouteModification(draft: ModificationDraft, result: CalculationResult) {
+  type Commit = (before: string, next: RoutePlan, publish: () => void) => Promise<void>
+  let commit: Commit | undefined
+  const transactionBusy = ref(false)
+  function configureTransaction(value: Commit) { commit = value }
+  async function applyRouteModification(draft: ModificationDraft, result: CalculationResult) {
+    if (!commit || transactionBusy.value) throw new Error('Route persistence unavailable or busy.')
     const prepared = prepareRouteApplication(route.value, draft, result)
-    route.value = prepared.route
-    undoSnapshot.value = prepared.undo
-    error.value = ''
-    notice.value = 'Route modification applied. The active route will be autosaved.'
+    transactionBusy.value = true
+    try { await commit(prepared.undo.before, prepared.route, () => {
+      route.value = prepared.route
+      undoSnapshot.value = prepared.undo
+    }); error.value = ''; notice.value = 'Route modification applied and saved.' }
+    finally { transactionBusy.value = false }
   }
-  function undoRouteModification() {
+  async function undoRouteModification() {
+    if (!commit || transactionBusy.value) throw new Error('Route persistence unavailable or busy.')
     if (!undoSnapshot.value) throw new Error('No route modification to undo.')
     const original = prepareRouteUndo(route.value, undoSnapshot.value)
-    route.value = original
-    undoSnapshot.value = null
-    error.value = ''
-    notice.value = 'Original route restored. The active route will be autosaved.'
+    transactionBusy.value = true
+    try { await commit(undoSnapshot.value.after, original, () => {
+      route.value = original
+      undoSnapshot.value = null
+    }); error.value = ''; notice.value = 'Original route restored and saved.' }
+    finally { transactionBusy.value = false }
   }
   function setNotice(message: string) {
     notice.value = message
@@ -430,6 +440,8 @@ export const useRouteStore = defineStore('route', () => {
   return {
     route,
     canUndoModification,
+    configureTransaction,
+    transactionBusy,
     applyRouteModification,
     undoRouteModification,
     notice,

@@ -34,8 +34,10 @@ export async function restoreActiveRoute(storage: ActiveRouteStorage, replace: (
 export function createActiveRouteAutosave(storage: ActiveRouteStorage, current: () => RoutePlan, warn: (message: string) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let dirty = false
+  let exclusive = false
   let running: Promise<void> | undefined
   function flush(): Promise<void> {
+    if (exclusive) return Promise.resolve()
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
     if (running) {
@@ -44,7 +46,7 @@ export function createActiveRouteAutosave(storage: ActiveRouteStorage, current: 
     }
     if (!dirty) return Promise.resolve()
     running = (async () => {
-      while (dirty) {
+      while (dirty && !exclusive) {
         dirty = false
         try { await storage.saveActiveRoute(JSON.parse(JSON.stringify(current())) as RoutePlan) }
         catch { warn('Unable to autosave the active route. Export GPX or save to My Routes to protect your work.'); break }
@@ -53,9 +55,28 @@ export function createActiveRouteAutosave(storage: ActiveRouteStorage, current: 
     return running
   }
   function schedule() {
+    if (exclusive) return
     dirty = true
     if (timer !== undefined) clearTimeout(timer)
     timer = setTimeout(() => { void flush() }, 200)
   }
-  return { schedule, flush }
+  async function commit(before: string, next: RoutePlan, publish: () => void) {
+    if (exclusive) throw new Error('Another route transaction is running.')
+    exclusive = true
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    try {
+      await running
+      if (JSON.stringify(current()) !== before) throw new Error('Active route changed; recalculate.')
+      await storage.saveActiveRoute(JSON.parse(before) as RoutePlan)
+      dirty = false
+      await storage.saveActiveRoute(JSON.parse(JSON.stringify(next)) as RoutePlan)
+      if (JSON.stringify(current()) !== before) {
+        await storage.saveActiveRoute(JSON.parse(JSON.stringify(current())) as RoutePlan)
+        throw new Error('Active route changed during save; modification cancelled.')
+      }
+      publish()
+    } finally { exclusive = false; if (dirty) schedule() }
+  }
+  return { schedule, flush, commit }
 }

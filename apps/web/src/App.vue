@@ -103,12 +103,12 @@
   const aboutOpen = ref(false)
   const store = useRouteStore()
   watch(() => JSON.stringify(store.route), () => { if (selectingDestination.value) closeRouteModification() }, { flush: 'sync' })
-  function applyModification(draft: ModificationDraft, result: CalculationResult) {
-    try { store.applyRouteModification(draft, result); closeRouteModification() }
+  async function applyModification(draft: ModificationDraft, result: CalculationResult) {
+    try { await store.applyRouteModification(draft, result); closeRouteModification() }
     catch (e) { store.error = e instanceof Error ? e.message : 'Unable to apply route modification.' }
   }
-  function undoModification() {
-    try { store.undoRouteModification() }
+  async function undoModification() {
+    try { await store.undoRouteModification() }
     catch (e) { store.error = e instanceof Error ? e.message : 'Unable to undo route modification.' }
   }
   const elevationExpanded = ref(false)
@@ -1469,7 +1469,8 @@
 </script>
 
 <template>
-  <div class="app-shell">
+  <div v-if="store.transactionBusy" role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#172a3b;color:white;padding:12px;text-align:center">Saving route transaction…</div>
+  <div class="app-shell" :inert="store.transactionBusy || undefined">
     <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">

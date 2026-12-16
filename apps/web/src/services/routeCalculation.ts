@@ -3,7 +3,8 @@ import { distanceKm, type SegmentProposal } from './routeUpdateService'
 import { validateModificationDraft, type ModificationDraft } from './routeModificationDraft'
 import { selectAnchorCandidates, validateAnchorSelection } from './routeAnchors'
 
-export interface RoutingLeg { coordinates: Position[]; elevations: (number | null)[] }
+export interface RoutingWarning { code: number; message: string }
+export interface RoutingLeg { warnings?: RoutingWarning[]; coordinates: Position[]; elevations: (number | null)[] }
 export interface RoutingProvider {
   readonly kind: 'test' | 'production'
   route(from: Position, to: Position, signal: AbortSignal): Promise<RoutingLeg>
@@ -16,6 +17,7 @@ export interface CalculationResult {
   originalKm: number
   replacementKm: number
   deltaKm: number
+  warnings?: RoutingWarning[]
   providerKind: RoutingProvider['kind']
 }
 const copy = (p: Position): Position => [p[0], p[1]]
@@ -36,7 +38,7 @@ export const deterministicTestProvider: RoutingProvider = {
 function validateLeg(leg: RoutingLeg, from: Position, to: Position): RoutingLeg {
   if (!leg || !Array.isArray(leg.coordinates) || leg.coordinates.length < 2 || leg.coordinates.length > 25000 || !leg.coordinates.every(valid) || !Array.isArray(leg.elevations) || leg.elevations.length !== leg.coordinates.length || leg.elevations.some(e => e !== null && !Number.isFinite(e))) throw new Error('Invalid routing response geometry or elevation.')
   if (!same(leg.coordinates[0], from) || !same(leg.coordinates[leg.coordinates.length-1], to)) throw new Error('Routing response endpoint mismatch.')
-  return { coordinates: leg.coordinates.map(copy), elevations: [...leg.elevations] }
+  return { coordinates: leg.coordinates.map(copy), elevations: [...leg.elevations], warnings: leg.warnings }
 }
 
 export async function calculateRouteModification(route: RoutePlan, draft: ModificationDraft, departureIndex: number, rejoinIndex: number, provider: RoutingProvider, signal: AbortSignal): Promise<CalculationResult> {
@@ -71,5 +73,5 @@ export async function calculateRouteModification(route: RoutePlan, draft: Modifi
   const originalKm = length(snapshot.coordinates.slice(departureIndex, rejoinIndex+1))
   const replacementKm = length(coordinates)
   if (!Number.isFinite(replacementKm) || replacementKm <= 0) throw new Error('Invalid replacement distance.')
-  return { routeSnapshot: before, draftSnapshot: draftBefore, segment: { startIndex: departureIndex, endIndex: rejoinIndex, coordinates, elevations }, destinationIndex, originalKm, replacementKm, deltaKm: replacementKm-originalKm, providerKind: provider.kind }
+  return { routeSnapshot: before, draftSnapshot: draftBefore, segment: { startIndex: departureIndex, endIndex: rejoinIndex, coordinates, elevations }, destinationIndex, originalKm, replacementKm, deltaKm: replacementKm-originalKm, providerKind: provider.kind, warnings: [...new Map([...(outbound.warnings ?? []), ...(inbound.warnings ?? [])].map(w => [w.code, w])).values()] }
 }

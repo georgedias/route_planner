@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { destinationFields, type CustomDestination } from '../services/customDestinationSelection'
 import { formatElevation } from '../utils/elevationUnits'
 import { reconciliationDistanceSummary } from '../services/routeReconciliationSummary'
 import { reconcileRouteModification } from '../services/routeReconciliation'
@@ -12,9 +13,28 @@ import { closestEligibleCheckpoint, selectAnchorCandidates, validateAnchorSelect
 import { calculateRouteModification, deterministicTestProvider, type CalculationResult } from '../services/routeCalculation'
 
 interface Place { id: string; name: string | null; longitude: number; latitude: number }
-const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null }>()
-const emit = defineEmits<{ close: []; preview: [result: CalculationResult | null]; visibility: [value: PreviewVisibility] }>()
+const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null; mapReady: boolean; selectingDestination: boolean; selectedDestination: CustomDestination | null }>()
+const emit = defineEmits<{ close: []; preview: [result: CalculationResult | null]; visibility: [value: PreviewVisibility]; startSelection: []; stopSelection: [] }>()
 const previewing = ref(false)
+function startSelection() {
+  if (!props.mapReady || source.value !== 'custom' || previewing.value || props.selectingDestination) return
+  emit('startSelection')
+  if (dialog.value?.open) { ignoredCloseEvents++; dialog.value.close() }
+}
+function finishSelection(confirm: boolean) {
+  if (!props.selectingDestination) return
+  if (confirm) {
+    if (!props.selectedDestination) return
+    const fields = destinationFields({ latitude: latitude.value, longitude: longitude.value }, props.selectedDestination)
+    latitude.value = fields.latitude
+    longitude.value = fields.longitude
+  }
+  emit('stopSelection')
+  dialog.value?.showModal()
+}
+function selectionEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && props.selectingDestination) { event.preventDefault(); finishSelection(false) }
+}
 const visibility = ref<PreviewVisibility>({ candidate: true, affected: true, markers: true })
 let ignoredCloseEvents = 0
 function startPreview() {
@@ -62,9 +82,16 @@ const anchorResult = computed(() => {
 })
 const departureIndex = ref(-1)
 const rejoinIndex = ref(-1)
+let anchorContext = ''
 watch(anchorResult, result => {
-  departureIndex.value = result.candidates?.recommendedDeparture ?? -1
-  rejoinIndex.value = result.candidates?.recommendedRejoin ?? -1
+  const context = `${checkpointId.value}:${mode.value}`
+  const candidates = result.candidates
+  if (!candidates) return
+  if (context !== anchorContext || validateAnchorSelection(candidates, mode.value, departureIndex.value, mode.value === 'out-and-back' ? departureIndex.value : rejoinIndex.value)) {
+    departureIndex.value = candidates.recommendedDeparture
+    rejoinIndex.value = candidates.recommendedRejoin
+  }
+  anchorContext = context
 }, { immediate: true })
 const anchorError = computed(() => anchorResult.value.candidates ? validateAnchorSelection(anchorResult.value.candidates, mode.value, departureIndex.value, mode.value === 'out-and-back' ? departureIndex.value : rejoinIndex.value) : anchorResult.value.error)
 const anchorLabel = (a: RouteAnchor) => `${props.formatDistance(a.distanceKm, 2)} ${props.unit} · point ${a.index + 1} (${a.coordinates[1].toFixed(5)}, ${a.coordinates[0].toFixed(5)})`
@@ -109,8 +136,8 @@ async function calculate() {
     if (controller === request) { calculating.value = false; controller = null }
   }
 }
-onBeforeUnmount(invalidateCalculation)
-onMounted(() => dialog.value?.showModal())
+onBeforeUnmount(() => { window.removeEventListener('keydown', selectionEscape); invalidateCalculation() })
+onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.value?.showModal() })
 </script>
 
 <template>
@@ -134,6 +161,7 @@ onMounted(() => dialog.value?.showModal())
       <template v-if="source === 'custom'">
         <label>Latitude<input v-model="latitude" inputmode="decimal" placeholder="-90 to 90" /></label>
         <label>Longitude<input v-model="longitude" inputmode="decimal" placeholder="-180 to 180" /></label>
+        <div class="full-field"><button type="button" class="secondary-btn select-on-map-btn" :disabled="!mapReady" @click="startSelection">⌖ Select on map</button><p class="muted">Enter coordinates manually or select a destination directly on the map.</p></div>
       </template>
       <label class="full-field">Modification mode
         <select v-model="mode"><option value="out-and-back">Out and back</option><option value="reroute">Localized reroute</option></select>
@@ -190,6 +218,19 @@ onMounted(() => dialog.value?.showModal())
     </div>
     <div class="modal-actions"><button v-if="calculating" type="button" class="secondary-btn" @click="invalidateCalculation()">Cancel calculation</button><button v-else type="button" class="primary-btn" :disabled="!!error || !!anchorError || !anchorResult.candidates" @click="calculate">Calculate test geometry</button><button v-if="calculation" type="button" class="primary-btn" @click="startPreview">Preview on map</button><button type="button" class="secondary-btn" @click="dialog?.close()">Cancel</button></div>
   </dialog>
+  <Teleport to="#route-preview-panel" v-if="selectingDestination">
+    <section class="panel preview-panel" aria-label="Select custom destination">
+      <div class="result-heading"><strong>⌖ Select custom destination</strong></div>
+      <p>Pan or zoom, then click the map. Click again to reposition the temporary marker.</p>
+      <dl v-if="selectedDestination" class="calculation-values" aria-live="polite">
+        <div class="result-row"><dt>Latitude</dt><dd>{{ selectedDestination.latitude.toFixed(6) }}</dd></div>
+        <div class="result-row"><dt>Longitude</dt><dd>{{ selectedDestination.longitude.toFixed(6) }}</dd></div>
+      </dl>
+      <p v-else>Click the map to select a location.</p>
+      <div class="route-unchanged">Active route unchanged.</div>
+      <div class="modal-actions"><button type="button" class="primary-btn" :disabled="!selectedDestination" @click="finishSelection(true)">Use selected location</button><button type="button" class="secondary-btn" @click="finishSelection(false)">Cancel selection</button></div>
+    </section>
+  </Teleport>
   <Teleport to="#route-preview-panel" v-if="previewing && calculation">
     <section class="panel preview-panel" aria-label="Route modification preview">
       <div class="result-heading"><strong>Route modification preview</strong><span class="preview-tag">TEST PREVIEW</span></div>
@@ -233,6 +274,7 @@ onMounted(() => dialog.value?.showModal())
 .route-modification-dialog { margin: auto; color: inherit; color: #e8eef6; width: min(620px, calc(100% - 32px)); }
 .route-modification-dialog::backdrop { background: #050b13c9; backdrop-filter: blur(5px); }
 .full-field { grid-column: 1 / -1; min-width: 0; }
+.select-on-map-btn { display: block; width: 100%; box-sizing: border-box; text-align: center; }
 .modal-close { flex: 0 0 34px; }
 .draft-status { margin-top: 16px; }
  .recommendation-note { display: block; margin-top: 5px; color: #91a7bf; font-size: 11px; }

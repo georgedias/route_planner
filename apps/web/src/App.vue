@@ -19,6 +19,7 @@
   // It is persisted to local storage and restored on page load.   
 
   import type { MapModificationSelection, ModificationMode } from './services/routeModificationDraft'
+  import { mapDestination, type CustomDestination } from './services/customDestinationSelection'
   import { buildRoutePreview, type PreviewVisibility } from './services/routePreview'
   import type { CalculationResult } from './services/routeCalculation'
   import { buildMetadata } from './buildMetadata'
@@ -31,7 +32,40 @@
   let previewLabels: maplibregl.Marker[] = []
   const routePreview = ref<CalculationResult | null>(null)
   const previewVisibility = ref<PreviewVisibility>({ candidate: true, affected: true, markers: true })
-  function closeRouteModification() { routePreview.value = null; routeModificationOpen.value = false; refreshPreview(false) }
+  const selectingDestination = ref(false)
+  const selectedDestination = ref<CustomDestination | null>(null)
+  let destinationMarker: maplibregl.Marker | null = null
+  let previousCursor = ''
+  function startDestinationSelection() {
+    if (!map || !mapReady.value || routePreview.value || selectingDestination.value) return
+    closeDiscoveryPopup()
+    selectedDestination.value = null
+    previousCursor = map.getCanvas().style.cursor
+    map.getCanvas().style.cursor = 'crosshair'
+    selectingDestination.value = true
+    // Wait for the modal to close and the selection panel to render.
+    void nextTick().then(() => {
+      if (!selectingDestination.value) return
+      const panel = mapEl.value?.closest('.map-panel')
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      panel?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start', inline: 'nearest' })
+    })
+  }
+  function stopDestinationSelection() {
+    destinationMarker?.remove(); destinationMarker = null
+    if (selectingDestination.value && map) map.getCanvas().style.cursor = previousCursor
+    selectingDestination.value = false
+    selectedDestination.value = null
+  }
+  function pickDestination(longitude: number, latitude: number) {
+    if (!map || !selectingDestination.value) return
+    const point = mapDestination(longitude, latitude)
+    if (!point) return
+    selectedDestination.value = point
+    if (!destinationMarker) destinationMarker = new maplibregl.Marker({ color: '#36d399' }).setLngLat([point.longitude, point.latitude]).addTo(map)
+    else destinationMarker.setLngLat([point.longitude, point.latitude])
+  }
+  function closeRouteModification() { stopDestinationSelection(); routePreview.value = null; routeModificationOpen.value = false; refreshPreview(false) }
   function setRoutePreview(result: CalculationResult | null) { routePreview.value = result; refreshPreview(!!result) }
   function setPreviewVisibility(value: PreviewVisibility) { previewVisibility.value = value; refreshPreview(false) }
   function refreshPreview(fit = false) {
@@ -68,6 +102,7 @@
   }
   const aboutOpen = ref(false)
   const store = useRouteStore()
+  watch(() => JSON.stringify(store.route), () => { if (selectingDestination.value) closeRouteModification() }, { flush: 'sync' })
   const settings = useAppSettingsStore()
   const demoRouteSnapshot = inject<string>('erp-demo-route')
   const demoWarningOpen = ref(false)
@@ -1144,6 +1179,7 @@
         map.addLayer({ id: 'preview-markers', type: 'circle', source: 'route-modification-preview', filter: ['match', ['get', 'role'], ['anchor', 'destination'], true, false], paint: { 'circle-radius': 9, 'circle-color': ['match', ['get', 'role'], 'destination', '#36d399', '#168cf5'], 'circle-stroke-width': 2, 'circle-stroke-color': '#fff' } })
 
         map.on('click', (e) => {
+          if (selectingDestination.value) { pickDestination(e.lngLat.lng, e.lngLat.lat); return }
           if (!map || routePreview.value || store.route.coordinates.length < 2) return
           // Clicking a discovered place selects that marker; it must not also add a split.
           const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
@@ -1165,6 +1201,7 @@
           requestCheckpoint('split', km, undefined, true)
         })
         map.on('contextmenu', (e) => {
+          if (selectingDestination.value) { e.preventDefault(); e.originalEvent.preventDefault(); return }
           if (!map || routePreview.value) return
           const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
           if (!discovered) return
@@ -1412,12 +1449,12 @@
     initMap()
     if (new URLSearchParams(window.location.search).has('rwgps')) void openRideWithGps()
   })
-  onBeforeUnmount(() => { closeDiscoveryPopup(); previewLabels.forEach(marker => marker.remove()); map?.remove() })
+  onBeforeUnmount(() => { stopDestinationSelection(); closeDiscoveryPopup(); previewLabels.forEach(marker => marker.remove()); map?.remove() })
 </script>
 
 <template>
   <div class="app-shell">
-    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" />
+    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
@@ -1889,9 +1926,9 @@
               the imported route. The map still shows the original track.</span
             >
           </div>
-          <div class="map-help">{{ routePreview ? 'TEST PREVIEW · Pan and zoom to inspect' : 'Click route to add a checkpoint · Click a discovered place to modify route' }}</div>
+          <div class="map-help">{{ selectingDestination ? 'SELECT DESTINATION · Click map to position the marker' : routePreview ? 'TEST PREVIEW · Pan and zoom to inspect' : 'Click route to add a checkpoint · Click a discovered place to modify route' }}</div>
         </div>
-        <div id="route-preview-panel" v-show="routePreview"></div>
+        <div id="route-preview-panel" v-show="routePreview || selectingDestination"></div>
         <div class="elevation-panel panel">
           <div class="panel-heading">
             ⌁ Elevation profile

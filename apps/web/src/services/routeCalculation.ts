@@ -9,6 +9,8 @@ export interface RoutingProvider {
   route(from: Position, to: Position, signal: AbortSignal): Promise<RoutingLeg>
 }
 export interface CalculationResult {
+  routeSnapshot: string
+  draftSnapshot: string
   segment: SegmentProposal
   destinationIndex: number
   originalKm: number
@@ -69,5 +71,5 @@ export async function calculateRouteModification(route: RoutePlan, draft: Modifi
   const originalKm = length(snapshot.coordinates.slice(departureIndex, rejoinIndex+1))
   const replacementKm = length(coordinates)
   if (!Number.isFinite(replacementKm) || replacementKm <= 0) throw new Error('Invalid replacement distance.')
-  return { segment: { startIndex: departureIndex, endIndex: rejoinIndex, coordinates, elevations }, destinationIndex, originalKm, replacementKm, deltaKm: replacementKm-originalKm, providerKind: provider.kind }
+  return { routeSnapshot: before, draftSnapshot: draftBefore, segment: { startIndex: departureIndex, endIndex: rejoinIndex, coordinates, elevations }, destinationIndex, originalKm, replacementKm, deltaKm: replacementKm-originalKm, providerKind: provider.kind }
 }

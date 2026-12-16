@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { formatElevation } from '../utils/elevationUnits'
+import { reconciliationDistanceSummary } from '../services/routeReconciliationSummary'
+import { reconcileRouteModification } from '../services/routeReconciliation'
 import type { PreviewVisibility } from '../services/routePreview'
 import type { RoutePlan } from '../types/route'
 import { validateModificationDraft, initializeModificationDraft, type MapModificationSelection, type ModificationMode } from '../services/routeModificationDraft'
@@ -68,6 +71,17 @@ const anchorLabel = (a: RouteAnchor) => `${props.formatDistance(a.distanceKm, 2)
 const selectedDeparture = computed(() => anchorResult.value.candidates?.departure.find(a => a.index === departureIndex.value))
 const selectedRejoin = computed(() => anchorResult.value.candidates?.rejoin.find(a => a.index === rejoinIndex.value))
 const calculation = ref<CalculationResult | null>(null)
+const reconciliation = computed(() => {
+  if (!calculation.value || !destination.value) return { value: null, error: '' }
+  try {
+    return { value: reconcileRouteModification(props.route, { checkpointId: checkpointId.value, mode: mode.value, destination: { longitude: destination.value.longitude, latitude: destination.value.latitude } }, calculation.value), error: '' }
+  } catch (e) { return { value: null, error: e instanceof Error ? e.message : 'Candidate reconciliation failed.' } }
+})
+const distanceSummary = computed(() => reconciliation.value.value ? reconciliationDistanceSummary(props.route, reconciliation.value.value) : [])
+function signedDistance(km: number) {
+  const magnitude = props.formatDistance(Math.abs(km), 2)
+  return `${Number(magnitude.replace(/,/g, '')) === 0 ? '' : km > 0 ? '+' : km < 0 ? '−' : ''}${magnitude}`
+}
 const calculationError = ref('')
 const calculating = ref(false)
 let controller: AbortController | null = null
@@ -150,11 +164,28 @@ onMounted(() => dialog.value?.showModal())
     <div v-if="calculationError" class="modal-field-note" role="alert">{{ calculationError }}</div>
     <div v-if="calculation" class="modal-field-note calculation-panel" role="status">
       <div class="result-heading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h2m4 0h2m-8 4h2m4 0h2"/></svg><strong>Test calculation result</strong></div>
+      <div class="summary-heading">Segment calculation</div>
       <dl class="calculation-values">
         <div class="result-row"><dt>Original segment</dt><dd>{{ formatDistance(calculation.originalKm, 2) }} {{ unit }}</dd></div>
         <div class="result-row"><dt>Replacement segment</dt><dd>{{ formatDistance(calculation.replacementKm, 2) }} {{ unit }}</dd></div>
         <div class="result-row net-change"><dt>Net distance change</dt><dd>{{ calculation.deltaKm > 0 ? '+' : calculation.deltaKm < 0 ? '−' : '' }}{{ formatDistance(Math.abs(calculation.deltaKm), 2) }} {{ unit }}</dd></div>
       </dl>
+      <div v-if="reconciliation.value" class="modal-field-note">
+        <div class="result-heading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 5h10a4 4 0 0 1 0 8H7a3 3 0 0 0 0 6h10"/></svg><strong>Reconciled candidate — not applied</strong></div>
+        <template v-for="group in distanceSummary" :key="group.title">
+          <div class="summary-heading">{{ group.title }}</div>
+          <dl class="calculation-values">
+            <div v-for="item in group.rows" :key="item.label" class="result-row" :class="{ 'net-change': item.signed }"><dt>{{ item.label }}</dt><dd>{{ item.signed ? signedDistance(item.km) : formatDistance(item.km, 2) }} {{ unit }}</dd></div>
+          </dl>
+        </template>
+        <div class="summary-heading">Elevation</div>
+        <dl class="calculation-values">
+          <div class="result-row"><dt>Estimated elevation gain</dt><dd>{{ formatElevation(reconciliation.value.elevationSummary.gain, unit === 'mi' ? 'mi' : 'km') }}</dd></div>
+        </dl>
+        <span v-if="reconciliation.value.missingElevationPoints">Elevation incomplete — {{ reconciliation.value.missingElevationPoints }} points unavailable; gain is partial.</span>
+        <span>{{ reconciliation.value.targetSynchronized ? 'Target synchronized with candidate route length.' : 'Independent planning target preserved.' }}</span>
+      </div>
+      <div v-else-if="reconciliation.error" class="modal-field-note" role="alert">Candidate not valid: {{ reconciliation.error }} Segment preview remains available for inspection only.</div>
       <div class="route-unchanged"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6z"/><path d="m8 12 3 3 5-6"/></svg><span>Active route unchanged.</span></div>
     </div>
     <div class="modal-actions"><button v-if="calculating" type="button" class="secondary-btn" @click="invalidateCalculation()">Cancel calculation</button><button v-else type="button" class="primary-btn" :disabled="!!error || !!anchorError || !anchorResult.candidates" @click="calculate">Calculate test geometry</button><button v-if="calculation" type="button" class="primary-btn" @click="startPreview">Preview on map</button><button type="button" class="secondary-btn" @click="dialog?.close()">Cancel</button></div>
@@ -163,11 +194,28 @@ onMounted(() => dialog.value?.showModal())
     <section class="panel preview-panel" aria-label="Route modification preview">
       <div class="result-heading"><strong>Route modification preview</strong><span class="preview-tag">TEST PREVIEW</span></div>
       <p>{{ mode === 'out-and-back' ? 'Out and back' : 'Localized reroute' }} · {{ source === 'discovery' ? places.find(p => p.id === placeId)?.name || 'Discovered place' : 'Custom destination' }}</p>
+      <div class="summary-heading">Segment calculation</div>
       <dl class="calculation-values">
         <div class="result-row"><dt>Original segment</dt><dd>{{ formatDistance(calculation.originalKm, 2) }} {{ unit }}</dd></div>
         <div class="result-row"><dt>Replacement segment</dt><dd>{{ formatDistance(calculation.replacementKm, 2) }} {{ unit }}</dd></div>
         <div class="result-row net-change"><dt>Net distance change</dt><dd>{{ calculation.deltaKm > 0 ? '+' : calculation.deltaKm < 0 ? '−' : '' }}{{ formatDistance(Math.abs(calculation.deltaKm), 2) }} {{ unit }}</dd></div>
       </dl>
+      <div v-if="reconciliation.value" class="modal-field-note">
+        <div class="result-heading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 5h10a4 4 0 0 1 0 8H7a3 3 0 0 0 0 6h10"/></svg><strong>Reconciled candidate — not applied</strong></div>
+        <template v-for="group in distanceSummary" :key="group.title">
+          <div class="summary-heading">{{ group.title }}</div>
+          <dl class="calculation-values">
+            <div v-for="item in group.rows" :key="item.label" class="result-row" :class="{ 'net-change': item.signed }"><dt>{{ item.label }}</dt><dd>{{ item.signed ? signedDistance(item.km) : formatDistance(item.km, 2) }} {{ unit }}</dd></div>
+          </dl>
+        </template>
+        <div class="summary-heading">Elevation</div>
+        <dl class="calculation-values">
+          <div class="result-row"><dt>Estimated elevation gain</dt><dd>{{ formatElevation(reconciliation.value.elevationSummary.gain, unit === 'mi' ? 'mi' : 'km') }}</dd></div>
+        </dl>
+        <span v-if="reconciliation.value.missingElevationPoints">Elevation incomplete — {{ reconciliation.value.missingElevationPoints }} points unavailable; gain is partial.</span>
+        <span>{{ reconciliation.value.targetSynchronized ? 'Target synchronized with candidate route length.' : 'Independent planning target preserved.' }}</span>
+      </div>
+      <div v-else-if="reconciliation.error" class="modal-field-note" role="alert">Candidate not valid: {{ reconciliation.error }} Segment preview remains available for inspection only.</div>
       <div class="preview-options">
         <span class="original-key">Original route (blue)</span>
         <label><input type="checkbox" v-model="visibility.candidate"/> Proposed geometry (green)</label>
@@ -196,6 +244,7 @@ onMounted(() => dialog.value?.showModal())
 .calculation-panel { margin-top: 12px; border-color: #48677e; padding: 14px; gap: 10px; font-size: 12px; }
 .calculation-panel strong { font-size: 13px; }
 .calculation-values { margin: 0; padding: 10px 0; border-top: 1px solid #344e63; border-bottom: 1px solid #344e63; display: grid; gap: 8px; }
+.summary-heading { color: #9bb3c8; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; margin-top: 5px; }
 .result-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .result-row > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
 .calculation-values dd { margin: 0; color: #edf4fc; font-weight: 600; white-space: nowrap; }

@@ -19,6 +19,8 @@
   // It is persisted to local storage and restored on page load.   
 
   import type { MapModificationSelection, ModificationMode } from './services/routeModificationDraft'
+  import { buildRoutePreview, type PreviewVisibility } from './services/routePreview'
+  import type { CalculationResult } from './services/routeCalculation'
   import { buildMetadata } from './buildMetadata'
   import { formatElevation, elevationStats, elevationDistances, nearestElevationIndex } from './utils/elevationUnits'
   const HelpPage = defineAsyncComponent(() => import('./components/HelpPage.vue'))
@@ -26,9 +28,40 @@
   const RouteModificationDialog = defineAsyncComponent(() => import('./components/RouteModificationDialog.vue'))
   const routeModificationOpen = ref(false)
   const routeModificationSelection = ref<MapModificationSelection | null>(null)
+  let previewLabels: maplibregl.Marker[] = []
+  const routePreview = ref<CalculationResult | null>(null)
+  const previewVisibility = ref<PreviewVisibility>({ candidate: true, affected: true, markers: true })
+  function closeRouteModification() { routePreview.value = null; routeModificationOpen.value = false; refreshPreview(false) }
+  function setRoutePreview(result: CalculationResult | null) { routePreview.value = result; refreshPreview(!!result) }
+  function setPreviewVisibility(value: PreviewVisibility) { previewVisibility.value = value; refreshPreview(false) }
+  function refreshPreview(fit = false) {
+    if (!map || !mapReady.value) return
+    const source = map.getSource('route-modification-preview') as GeoJSONSource | undefined
+    if (!source) return
+    previewLabels.forEach(marker => marker.remove()); previewLabels = []
+    if (!routePreview.value) { source.setData({ type: 'FeatureCollection', features: [] }); return }
+    try {
+      const preview = buildRoutePreview(store.route, routePreview.value, previewVisibility.value)
+      source.setData(preview.geojson)
+      for (const feature of preview.geojson.features) {
+        if (feature.geometry.type !== 'Point' || !('label' in feature.properties)) continue
+        const label = document.createElement('span')
+        label.textContent = String(feature.properties.label)
+        label.style.cssText = 'font:600 11px Arial;color:white;background:#142334e6;padding:3px 5px;border-radius:3px;white-space:nowrap;pointer-events:none;'
+        previewLabels.push(new maplibregl.Marker({ element: label, anchor: 'bottom', offset: [0, -12] }).setLngLat(feature.geometry.coordinates).addTo(map))
+      }
+      if (fit) {
+        const bounds = new maplibregl.LngLatBounds()
+        preview.fitPoints.forEach(p => bounds.extend(p))
+        map.fitBounds(bounds, { padding: 65, maxZoom: 16, duration: 0 })
+      }
+    } catch (e) { console.error('Route preview invalid', e); closeRouteModification(); source.setData({ type: 'FeatureCollection', features: [] }) }
+  }
+  watch(routePreview, value => { if (!value) refreshPreview(false) })
   let discoveryPopup: maplibregl.Popup | null = null
   function closeDiscoveryPopup() { discoveryPopup?.remove(); discoveryPopup = null }
   function openRouteModification(selection: MapModificationSelection | null = null) {
+    if (routeModificationOpen.value) return
     closeDiscoveryPopup()
     routeModificationSelection.value = selection
     routeModificationOpen.value = true
@@ -1105,8 +1138,13 @@
             'circle-stroke-color': '#ffffff',
           },
         })
+        map.addSource('route-modification-preview', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+        map.addLayer({ id: 'preview-affected', type: 'line', source: 'route-modification-preview', filter: ['==', ['get', 'role'], 'affected'], paint: { 'line-color': '#f2b34d', 'line-width': 7, 'line-dasharray': [2, 1] } }, 'checkpoint-circles')
+        map.addLayer({ id: 'preview-candidate', type: 'line', source: 'route-modification-preview', filter: ['==', ['get', 'role'], 'candidate'], paint: { 'line-color': '#36d399', 'line-width': 5, 'line-dasharray': [2, 1] } }, 'checkpoint-circles')
+        map.addLayer({ id: 'preview-markers', type: 'circle', source: 'route-modification-preview', filter: ['match', ['get', 'role'], ['anchor', 'destination'], true, false], paint: { 'circle-radius': 9, 'circle-color': ['match', ['get', 'role'], 'destination', '#36d399', '#168cf5'], 'circle-stroke-width': 2, 'circle-stroke-color': '#fff' } })
+
         map.on('click', (e) => {
-          if (!map || store.route.coordinates.length < 2) return
+          if (!map || routePreview.value || store.route.coordinates.length < 2) return
           // Clicking a discovered place selects that marker; it must not also add a split.
           const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
           if (discovered) { showDiscoveryPopup(String(discovered.properties.id)); return }
@@ -1127,7 +1165,7 @@
           requestCheckpoint('split', km, undefined, true)
         })
         map.on('contextmenu', (e) => {
-          if (!map) return
+          if (!map || routePreview.value) return
           const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
           if (!discovered) return
           e.preventDefault()
@@ -1142,6 +1180,7 @@
         map.resize()
         map.fitBounds(bounds, { padding: 55, duration: 0 })
         mapReady.value = true
+        refreshPreview(!!routePreview.value)
         if (pendingRouteFit) fitRoute()
         refreshMap()
         map.once('idle', () => {
@@ -1373,12 +1412,12 @@
     initMap()
     if (new URLSearchParams(window.location.search).has('rwgps')) void openRideWithGps()
   })
-  onBeforeUnmount(() => { closeDiscoveryPopup(); map?.remove() })
+  onBeforeUnmount(() => { closeDiscoveryPopup(); previewLabels.forEach(marker => marker.remove()); map?.remove() })
 </script>
 
 <template>
   <div class="app-shell">
-    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="routeModificationOpen = false" />
+    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
@@ -1850,8 +1889,9 @@
               the imported route. The map still shows the original track.</span
             >
           </div>
-          <div class="map-help">Click route to add a checkpoint · Click a discovered place to modify route</div>
+          <div class="map-help">{{ routePreview ? 'TEST PREVIEW · Pan and zoom to inspect' : 'Click route to add a checkpoint · Click a discovered place to modify route' }}</div>
         </div>
+        <div id="route-preview-panel" v-show="routePreview"></div>
         <div class="elevation-panel panel">
           <div class="panel-heading">
             ⌁ Elevation profile

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import type { PreviewVisibility } from '../services/routePreview'
 import type { RoutePlan } from '../types/route'
 import { validateModificationDraft, initializeModificationDraft, type MapModificationSelection, type ModificationMode } from '../services/routeModificationDraft'
 
@@ -9,7 +10,29 @@ import { calculateRouteModification, deterministicTestProvider, type Calculation
 
 interface Place { id: string; name: string | null; longitude: number; latitude: number }
 const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; preview: [result: CalculationResult | null]; visibility: [value: PreviewVisibility] }>()
+const previewing = ref(false)
+const visibility = ref<PreviewVisibility>({ candidate: true, affected: true, markers: true })
+let ignoredCloseEvents = 0
+function startPreview() {
+  if (!calculation.value || error.value || anchorError.value) return
+  previewing.value = true
+  visibility.value = { candidate: true, affected: true, markers: true }
+  emit('visibility', { ...visibility.value })
+  emit('preview', calculation.value)
+  if (dialog.value?.open) { ignoredCloseEvents++; dialog.value.close() }
+}
+function editPreview() {
+  previewing.value = false
+  emit('preview', null)
+  dialog.value?.showModal()
+}
+function handleClose() {
+  if (ignoredCloseEvents) { ignoredCloseEvents--; return }
+  invalidateCalculation(); emit('close')
+}
+function cancelPreview() { invalidateCalculation(); emit('close') }
+watch(visibility, value => emit('visibility', { ...value }), { deep: true })
 const dialog = ref<HTMLDialogElement | null>(null)
 const initial = initializeModificationDraft(props.places, props.selection)
 const mode = ref<ModificationMode>(initial.mode)
@@ -49,6 +72,7 @@ const calculationError = ref('')
 const calculating = ref(false)
 let controller: AbortController | null = null
 function invalidateCalculation() {
+  if (previewing.value) { previewing.value = false; emit('preview', null); emit('close') }
   controller?.abort()
   controller = null
   calculating.value = false
@@ -76,7 +100,7 @@ onMounted(() => dialog.value?.showModal())
 </script>
 
 <template>
-  <dialog ref="dialog" class="checkpoint-modal panel route-modification-dialog" aria-labelledby="route-modification-title" @close="invalidateCalculation(); emit('close')" @cancel.prevent="dialog?.close()">
+  <dialog ref="dialog" class="checkpoint-modal panel route-modification-dialog" aria-labelledby="route-modification-title" @close="handleClose" @cancel.prevent="dialog?.close()">
     <div class="modal-heading">
       <div><div class="section-label">ROUTE GEOMETRY</div><h2 id="route-modification-title">Modify Route</h2><p>Relocate an existing checkpoint by extending or rerouting {{ route.name }}.</p></div>
       <button type="button" class="modal-close" aria-label="Close route modification" @click="dialog?.close()">×</button>
@@ -104,7 +128,7 @@ onMounted(() => dialog.value?.showModal())
         <strong>{{ mode === 'out-and-back' ? 'Return to the same route location' : 'Rejoin the route farther ahead' }}</strong>
         <div v-if="selectedDeparture" class="result-row"><span>{{ mode === 'out-and-back' ? 'Departure and return' : 'Departure' }}</span><span>{{ anchorLabel(selectedDeparture) }}</span></div>
         <div v-if="mode === 'reroute' && selectedRejoin" class="result-row"><span>Rejoin</span><span>{{ anchorLabel(selectedRejoin) }}</span></div>
-        <span>Original geometry outside the modified segment will be preserved. Preview and apply are not available yet.</span>
+        <span>Original geometry outside the modified segment will be preserved. Preview is available after calculation. Apply is not available yet.</span>
       </div>
       <div v-if="anchorResult.candidates" class="full-field">
         <button type="button" class="anchor-toggle" :aria-expanded="advanced" aria-controls="advanced-route-anchors" @click="advanced = !advanced"><span>Advanced anchor settings</span><span aria-hidden="true">{{ advanced ? '▴' : '▾' }}</span></button>
@@ -133,8 +157,28 @@ onMounted(() => dialog.value?.showModal())
       </dl>
       <div class="route-unchanged"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6z"/><path d="m8 12 3 3 5-6"/></svg><span>Active route unchanged.</span></div>
     </div>
-    <div class="modal-actions"><button v-if="calculating" type="button" class="secondary-btn" @click="invalidateCalculation()">Cancel calculation</button><button v-else type="button" class="primary-btn" :disabled="!!error || !!anchorError || !anchorResult.candidates" @click="calculate">Calculate test geometry</button><button type="button" class="secondary-btn" @click="dialog?.close()">Cancel</button></div>
+    <div class="modal-actions"><button v-if="calculating" type="button" class="secondary-btn" @click="invalidateCalculation()">Cancel calculation</button><button v-else type="button" class="primary-btn" :disabled="!!error || !!anchorError || !anchorResult.candidates" @click="calculate">Calculate test geometry</button><button v-if="calculation" type="button" class="primary-btn" @click="startPreview">Preview on map</button><button type="button" class="secondary-btn" @click="dialog?.close()">Cancel</button></div>
   </dialog>
+  <Teleport to="#route-preview-panel" v-if="previewing && calculation">
+    <section class="panel preview-panel" aria-label="Route modification preview">
+      <div class="result-heading"><strong>Route modification preview</strong><span class="preview-tag">TEST PREVIEW</span></div>
+      <p>{{ mode === 'out-and-back' ? 'Out and back' : 'Localized reroute' }} · {{ source === 'discovery' ? places.find(p => p.id === placeId)?.name || 'Discovered place' : 'Custom destination' }}</p>
+      <dl class="calculation-values">
+        <div class="result-row"><dt>Original segment</dt><dd>{{ formatDistance(calculation.originalKm, 2) }} {{ unit }}</dd></div>
+        <div class="result-row"><dt>Replacement segment</dt><dd>{{ formatDistance(calculation.replacementKm, 2) }} {{ unit }}</dd></div>
+        <div class="result-row net-change"><dt>Net distance change</dt><dd>{{ calculation.deltaKm > 0 ? '+' : calculation.deltaKm < 0 ? '−' : '' }}{{ formatDistance(Math.abs(calculation.deltaKm), 2) }} {{ unit }}</dd></div>
+      </dl>
+      <div class="preview-options">
+        <span class="original-key">Original route (blue)</span>
+        <label><input type="checkbox" v-model="visibility.candidate"/> Proposed geometry (green)</label>
+        <label v-if="mode === 'reroute'"><input type="checkbox" v-model="visibility.affected"/> Affected segment (amber)</label>
+        <label><input type="checkbox" v-model="visibility.markers"/> Anchor and destination markers</label>
+      </div>
+      <div class="route-unchanged"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6z"/><path d="m8 12 3 3 5-6"/></svg>Active route unchanged.</div>
+      <p>Test geometry only — not a navigable cycling route. Route editing on the map is paused during preview.</p>
+      <div class="modal-actions"><button type="button" class="primary-btn" @click="editPreview">Edit modification</button><button type="button" class="secondary-btn" @click="cancelPreview">Cancel preview</button></div>
+    </section>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -158,4 +202,10 @@ onMounted(() => dialog.value?.showModal())
 .net-change dd { color: #75c9ff; }
 .route-unchanged { color: #b7c8dc; }
 .route-unchanged svg { color: #34d399; }
+.preview-panel { padding: 14px; display: grid; gap: 10px; margin-bottom: 12px; color: #e8eef6; font-size: 12px; }
+.preview-panel p { margin: 0; color: #91a7bf; }
+.preview-tag { margin-left: auto; color: #e8b75e; font-size: 10px; }
+.preview-options { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.preview-options label { display: flex; align-items: center; gap: 5px; }
+.original-key { color: #75c9ff; }
 </style>

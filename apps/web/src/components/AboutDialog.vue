@@ -35,11 +35,11 @@ onMounted(async () => {
     </dl>
     <p>
       <a href="https://georgedias.github.io/route_planner/"
-        target="_blank" rel="noopener noreferrer">Documentation</a> · 
-      <a :href="'https://github.com/georgedias/route_planner/releases/tag/v' + buildMetadata.version" 
-        target="_blank" rel="noopener noreferrer">Release Notes</a> · 
+        target="_blank" rel="noopener noreferrer">Documentation</a> ·
+      <a :href="'https://github.com/georgedias/route_planner/releases/tag/v' + buildMetadata.version"
+        target="_blank" rel="noopener noreferrer">Release Notes</a> ·
       <a href="https://github.com/georgedias/route_planner"
-        target="_blank" rel="noopener noreferrer">Repository</a> · 
+        target="_blank" rel="noopener noreferrer">Repository</a> ·
       <a href="https://github.com/georgedias/route_planner/issues"
         target="_blank" rel="noopener noreferrer">Issues</a>
     </p>

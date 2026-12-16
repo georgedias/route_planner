@@ -111,3 +111,24 @@ test('ORS errors preserve status and numeric code without exposing upstream secr
 test('ORS retired HTML endpoint returns safe diagnostic',async()=>{await assert.rejects(orsLeg({from:[0,0],to:[.01,0]},'secret',new AbortController().signal,async()=>new Response('<html>secret</html>',{status:410})),/retired.*HTTP 410/)});
 test('actual Conoco geometry fixture retains elevations and warning through normalization',async()=>{const from=[-96.93367,38.24210],to=[-96.93694,38.24035];const coordinates=[[-96.93367,38.242097,405],[-96.933694,38.242096,406],[-96.934309,38.242072,406],[-96.934618,38.242021,406],[-96.934767,38.241999,406],[-96.935131,38.241911,406],[-96.935634,38.241758,406],[-96.936239,38.241451,408.1],[-96.936704,38.241282,408.4],[-96.936789,38.241211,408.6],[-96.936926,38.241037,408.8],[-96.937068,38.240761,407],[-96.936978,38.240688,407],[-96.936928,38.240601,407],[-96.936952,38.240413,407],[-96.936977,38.240361,407]];const leg=await orsLeg({from,to},'fixture',new AbortController().signal,async()=>new Response(JSON.stringify({features:[{geometry:{type:'LineString',coordinates},properties:{summary:{distance:400.8,duration:70.8},warnings:[{code:4,message:'Extra info requested but not available: roadaccessrestrictions'}]}}]})));const normalized=normalizeProductionLeg(leg,from,to);assert.equal(normalized.coordinates.length,18);assert.deepEqual(normalized.coordinates.slice(1,-1),coordinates.map(p=>p.slice(0,2)));assert.deepEqual(normalized.elevations.slice(1,-1),coordinates.map(p=>p[2]));assert.equal(normalized.warnings[0].code,4)});
 test('calculation aggregates warnings from independent legs without duplicates',async()=>{let calls=0;const result=await calc(editableRoute(),calcDraft(),1,1,{kind:'production',async route(a,b){calls++;return {coordinates:[a,b],elevations:[1,2],warnings:[{code:4,message:'Access information unavailable'},...(calls===2?[{code:7,message:'Other warning'}]:[])]}}});assert.equal(calls,2);assert.deepEqual(result.warnings.map(w=>w.code),[4,7])});
+
+// Undo presentation contracts; browser visual/accessibility acceptance is separate.
+const undoAppSource = require('node:fs').readFileSync(path.resolve(__dirname, '../apps/web/src/App.vue'), 'utf8');
+const undoCssSource = require('node:fs').readFileSync(path.resolve(__dirname, '../apps/web/src/style.css'), 'utf8');
+test('undo presentation remains conditional and blocks busy or modal interaction', () => {
+  assert.match(undoAppSource, /v-if="store\.canUndoModification" class="panel route-undo-panel"/);
+  assert.match(undoAppSource, /:disabled="routeModificationOpen \|\| store\.transactionBusy"/);
+  assert.match(undoAppSource, /if \(routeModificationOpen\.value \|\| store\.transactionBusy \|\| !store\.canUndoModification\) return/);
+});
+test('undo presentation includes accessible label, decorative icon and supporting description', () => {
+  assert.match(undoAppSource, /aria-describedby="route-undo-description"/);
+  assert.match(undoAppSource, /<svg aria-hidden="true" focusable="false"/);
+  assert.match(undoAppSource, /id="route-undo-description"[^>]*>Restore the route to its previous state\./);
+  assert.match(undoAppSource, /title="Restore the route to its state before the last modification"/);
+});
+test('undo presentation specifies amber contrast, hover, focus and reduced motion', () => {
+  assert.match(undoCssSource, /\.route-undo-btn\s*\{[^}]*background: #eab308;[^}]*color: #17212b;[^}]*animation: route-undo-highlight 800ms ease-out 1;/s);
+  assert.match(undoCssSource, /\.route-undo-btn:not\(:disabled\):hover/);
+  assert.match(undoCssSource, /\.route-undo-btn:focus-visible\s*\{[^}]*outline:/);
+  assert.match(undoCssSource, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.route-undo-btn\s*\{ animation: none;/);
+});

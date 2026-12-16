@@ -65,18 +65,44 @@ export function createActiveRouteAutosave(storage: ActiveRouteStorage, current: 
     exclusive = true
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
+    let durable: string | undefined
     try {
       await running
       if (JSON.stringify(current()) !== before) throw new Error('Active route changed; recalculate.')
       await storage.saveActiveRoute(JSON.parse(before) as RoutePlan)
+      durable = before
       dirty = false
-      await storage.saveActiveRoute(JSON.parse(JSON.stringify(next)) as RoutePlan)
+      if (JSON.stringify(current()) !== before) throw new Error('Active route changed during save; modification cancelled.')
+      const replacement = JSON.stringify(next)
+      if (replacement !== before) {
+        await storage.saveActiveRoute(JSON.parse(replacement) as RoutePlan)
+        durable = replacement
+      }
       if (JSON.stringify(current()) !== before) {
-        await storage.saveActiveRoute(JSON.parse(JSON.stringify(current())) as RoutePlan)
+        const recovery = JSON.stringify(current())
+        try {
+          await storage.saveActiveRoute(JSON.parse(recovery) as RoutePlan)
+          durable = recovery
+        } catch {
+          dirty = true
+          warn('Unable to recover the active route after a concurrent edit. Autosave will retry; export GPX to protect your work.')
+          throw new Error('Active route changed during save; recovery failed. Export GPX to protect your work.')
+        }
         throw new Error('Active route changed during save; modification cancelled.')
       }
       publish()
-    } finally { exclusive = false; if (dirty) schedule() }
+    } finally {
+      // A synchronous watcher is suppressed during the transaction, including
+      // publication. Compare against the last successful write instead of
+      // blindly discarding changes that occurred during an awaited operation.
+      if (JSON.stringify(current()) !== (durable ?? before)) dirty = true
+      exclusive = false
+      if (dirty) schedule()
+    }
   }
-  return { schedule, flush, commit }
+  async function persistCurrent() {
+    const before = JSON.stringify(current())
+    await commit(before, JSON.parse(before) as RoutePlan, () => {})
+  }
+  return { schedule, flush, commit, persistCurrent }
 }

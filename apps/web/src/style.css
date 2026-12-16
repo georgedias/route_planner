@@ -1321,3 +1321,38 @@ td:first-child {
 .elevation-summary strong { display: block; color: #f0f5fb; margin-top: 4px; font-size: 13px; }
 .elevation-warning { margin-top: 8px; }
 #elevation-profile-body { margin-top: 12px; }
+
+/* Available route undo: one brief, non-repeating highlight. */
+.route-undo-panel {
+  padding: 15px;
+  border-color: #eab308;
+}
+.route-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 10px 15px;
+  border: 1px solid #facc15;
+  border-radius: 6px;
+  background: #eab308;
+  color: #17212b;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  animation: route-undo-highlight 800ms ease-out 1;
+}
+.route-undo-btn svg { flex-shrink: 0; }
+.route-undo-btn:not(:disabled):hover { background: #facc15; }
+.route-undo-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.route-undo-btn:disabled { opacity: .65; cursor: not-allowed; }
+.route-undo-description { margin: 8px 0 0; color: #facc15; font-size: 12px; }
+@keyframes route-undo-highlight {
+  from { box-shadow: 0 0 0 5px #facc1580; }
+  to { box-shadow: 0 0 0 0 #facc1500; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-undo-btn { animation: none; }
+}

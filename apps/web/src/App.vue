@@ -108,6 +108,7 @@
     catch (e) { store.error = e instanceof Error ? e.message : 'Unable to apply route modification.' }
   }
   async function undoModification() {
+    if (routeModificationOpen.value || store.transactionBusy || !store.canUndoModification) return
     try { await store.undoRouteModification() }
     catch (e) { store.error = e instanceof Error ? e.message : 'Unable to undo route modification.' }
   }
@@ -1946,7 +1947,17 @@
           <div class="map-help">{{ selectingDestination ? 'SELECT DESTINATION · Click map to position the marker' : routePreview ? 'TEST PREVIEW · Pan and zoom to inspect' : 'Click route to add a checkpoint · Click a discovered place to modify route' }}</div>
         </div>
         <div id="route-preview-panel" v-show="routePreview || selectingDestination"></div>
-        <div v-if="store.canUndoModification" class="panel elevation-panel"><button type="button" class="secondary-btn" :disabled="routeModificationOpen" @click="undoModification">Undo route modification</button></div>
+        <div v-if="store.canUndoModification" class="panel route-undo-panel">
+          <button type="button" class="route-undo-btn" :disabled="routeModificationOpen || store.transactionBusy"
+            title="Restore the route to its state before the last modification"
+            aria-describedby="route-undo-description" @click="undoModification">
+            <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />
+            </svg>
+            Undo route modification
+          </button>
+          <p id="route-undo-description" class="route-undo-description">Restore the route to its previous state.</p>
+        </div>
         <div class="elevation-panel panel">
           <button type="button" class="panel-heading elevation-toggle" :aria-expanded="elevationExpanded" aria-controls="elevation-profile-body" @click="toggleElevation">
             <span>⌁ Elevation profile</span><span class="muted">{{ elevationExpanded ? 'Collapse' : 'Expand' }} {{ elevationExpanded ? '▴' : '▾' }}</span>

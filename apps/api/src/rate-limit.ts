@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express'
-const limits: Record<string, number> = {connect:10, callback:20, status:60, identity:60, routes:20, route:30, disconnect:10, rest:15}
+const limits: Record<string, number> = {connect:10, callback:20, status:60, identity:60, routes:20, route:30, disconnect:10, rest:15, routing:10}
 export function createApiRateLimiter() {
   const buckets = new Map<string, {minute:number; count:number}>()
   const global = new Map<string, {minute:number; count:number}>()
@@ -18,7 +18,7 @@ export function createApiRateLimiter() {
     const path = req.path.toLowerCase().replace(/\/$/, '')
     const prefix = '/api/v1/integrations/ridewithgps/'
     const suffix = path.startsWith(prefix) ? path.slice(prefix.length) : ''
-    const category = /^routes\/[^/]+$/.test(suffix) ? 'route' : path.startsWith('/api/v1/rest-stops') ? 'rest' : suffix
+    const category = /^routes\/[^/]+$/.test(suffix) ? 'route' : path.startsWith('/api/v1/rest-stops') ? 'rest' : path.startsWith('/api/v1/routing/') ? 'routing' : suffix
     if (!Object.hasOwn(limits, category)) return next()
     const minute = Math.floor(Date.now()/60000)
     if (minute !== lastMinute) { buckets.clear(); global.clear(); rejected.clear(); lastMinute = minute }

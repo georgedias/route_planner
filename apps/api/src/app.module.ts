@@ -1,3 +1,4 @@
+import { RoutingController } from './routing/routing.controller'
 import { VersionController } from './version/version.controller'
 import { Module } from '@nestjs/common'
 import { ConfigModule, ConfigService } from '@nestjs/config'
@@ -35,7 +36,7 @@ const databaseModules = process.env.DATABASE_URL
   : []
 
 @Module({
-  controllers: [VersionController],
+  controllers: [VersionController, RoutingController],
   imports: [
     configModule,
     ...databaseModules,

@@ -52,3 +52,40 @@ export function validateAnchorSelection(candidates: AnchorCandidates, mode: Modi
   if (mode !== 'reroute' || b.index <= a.index || b.distanceKm <= a.distanceKm) return 'Rejoin must follow departure along the route.'
   return null
 }
+
+// Rank eligible checkpoints by geographic distance to their displayed location.
+// For checkpoints without stored coordinates, interpolate along the traversal.
+export function closestEligibleCheckpoint(route: RoutePlan, destination: { longitude: number; latitude: number }, mode: ModificationMode): string {
+  const point: Position = [destination.longitude, destination.latitude]
+  if (!point.every(Number.isFinite) || Math.abs(point[0]) > 180 || Math.abs(point[1]) > 90) return ''
+  let best = '', bestKm = Infinity
+  for (const cp of route.checkpoints) {
+    if (cp.type === 'finish') continue
+    try {
+      const candidates = selectAnchorCandidates(route, cp.id, mode)
+      const a = route.coordinates[candidates.recommendedDeparture], b = route.coordinates[candidates.recommendedRejoin]
+      if (distanceKm(a, point) === 0 || distanceKm(b, point) === 0) continue
+      let location = cp.coordinates
+      if (!location) {
+        let km = 0
+        location = route.coordinates[0]
+        for (let i = 1; i < route.coordinates.length; i++) {
+          const from = route.coordinates[i - 1], to = route.coordinates[i]
+          const leg = distanceKm(from, to)
+          if (leg > 0 && cp.distanceKm <= km + leg) {
+            const t = Math.max(0, (cp.distanceKm - km) / leg)
+            const dl = ((to[0] - from[0] + 540) % 360) - 180
+            location = [((from[0] + t * dl + 540) % 360) - 180, from[1] + t * (to[1] - from[1])]
+            break
+          }
+          km += leg
+          location = to
+        }
+      }
+      if (!location.every(Number.isFinite) || Math.abs(location[0]) > 180 || Math.abs(location[1]) > 90) continue
+      const km = distanceKm(location, point)
+      if (km < bestKm) { best = cp.id; bestKm = km }
+    } catch { /* Invalid or unavailable anchors make this checkpoint ineligible. */ }
+  }
+  return best
+}

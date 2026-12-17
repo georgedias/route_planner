@@ -696,5 +696,45 @@ export const helpTopics: HelpTopic[] = [
         ]
       }
     ]
+  },
+  {
+    "id": "help-web-analytics",
+    "title": "Web analytics and privacy",
+    "category": "Reference",
+    "keywords": [
+      "cloudflare",
+      "privacy",
+      "traffic",
+      "visitors",
+      "telemetry",
+      "cookies"
+    ],
+    "summary": "Optional Cloudflare Web Analytics measures aggregate traffic and web performance on configured production deployments.",
+    "blocks": [
+      {
+        "kind": "p",
+        "items": [
+          "The official ERP deployment may enable Cloudflare Web Analytics to measure visits, page views, browser and device information, geographic trends and page performance. These statistics are not exact counts of individual people or currently connected users."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "ERP does not explicitly send imported route files, route coordinates, checkpoint names or account credentials to the analytics service. The third-party beacon collects web measurement information, including page URLs and performance data. ERP adds no analytics-specific cookies or persistent user identifiers."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Analytics is disabled by default for development and independent installations. Browser privacy controls may block the beacon without preventing route planning. Deployment operators can disable analytics by rebuilding with VITE_WEB_ANALYTICS_ENABLED=false."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "For information about the provider, see Cloudflare Web Analytics documentation at https://developers.cloudflare.com/web-analytics/."
+        ]
+      }
+    ]
   }
 ]

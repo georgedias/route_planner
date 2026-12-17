@@ -1,6 +1,6 @@
 # Endurance Route Planner (ERP)
 
-**v1.0.1 — Security Maintenance Release (accepted December 10, 2026).** [Official release](https://github.com/georgedias/route_planner/releases/tag/v1.0.1). Phase IV was accepted and v1.0.0 published on December 7, 2026.
+**v1.2.0 — Consolidated Route Modification and Searchable Help (release candidate).** Previous stable: v1.1.0. [Previous official release](https://github.com/georgedias/route_planner/releases/tag/v1.1.0). Previous stable releases: v1.0.0 and v1.0.1.
 
 
 A Vue 3 and TypeScript application for planning endurance cycling routes, checkpoint schedules, riding speeds and stops. The npm-workspaces monorepo includes a NestJS API for integrations and optional PostgreSQL/PostGIS infrastructure. Route planning calculations remain in the frontend.
@@ -15,6 +15,13 @@ A Vue 3 and TypeScript application for planning endurance cycling routes, checkp
 - Browser persistence using IndexedDB with localStorage fallback.
 - GPX export with versioned planner metadata for round-trip restoration of checkpoint types, names, distances, speeds, durations and ride settings.
 - Import-only Ride with GPS OAuth integration and OpenStreetMap rest stop discovery through the API.
+- Localized road-following cycling modifications with discovered or custom destinations, preview, durable Apply and single-level Undo.
+- Collapsible elevation profile with gain, loss, minimum and maximum statistics.
+- Categorized, searchable in-application Help with keyword synonyms and highlighted matches.
+
+- Optional privacy-oriented web traffic and performance analytics for configured production deployments.
+
+For detailed workflows, search **? Help** in the application.
 
 ## Repository structure
 
@@ -90,7 +97,7 @@ The migration command uses shell input redirection (CMD or a POSIX shell). PostG
 
 The initial public deployment is at https://endurance-route-planner.onrender.com/ on branch `deployment/render`. The Render Dockerfile builds both workspaces with hosted mode and a same-origin `/api/v1` base URL. Keep `ERP_RENDER_HOSTED=true`, `ERP_ACCESS_MODE=public`, `NODE_ENV=production` and the existing OAuth secrets in Render. Set `WEB_ORIGIN` to the public origin, `RWGPS_RETURN_URL` to the homepage with trailing slash, and register `RWGPS_REDIRECT_URI=https://endurance-route-planner.onrender.com/api/v1/integrations/ridewithgps/callback`. Leave `DATABASE_URL` unset for database-free operation. Optional rate-limit overrides and proxy trust are documented in the [API README](apps/api/README.md).
 
-Render uses `/healthz` for readiness. The public `/api/v1/health` returned HTTP 200 with `database: not_configured` and `postgis: null` on December 7, 2026. The corrected OpenStreetMap referrer policy was confirmed in that response. Retain MapLibre/OpenStreetMap for light use subject to the tile usage policy; consider a configurable provider such as MapTiler if traffic grows. See the [API configuration and security guidance](apps/api/README.md) and [frontend workspace guidance](apps/web/README.md). The five multi-user production acceptance checks and four profile UI refinement checks passed by user report on December 7, 2026.
+Render uses `/healthz` for readiness. See the [API configuration and security guidance](apps/api/README.md) and [frontend workspace guidance](apps/web/README.md).
 
 ### Deploy or update on Render
 
@@ -102,10 +109,6 @@ Render uses `/healthz` for readiness. The public `/api/v1/health` returned HTTP 
 Public access is the Blueprint default. To restore the shared HTTP Basic access gate, set `ERP_ACCESS_MODE=private`, configure `ERP_ACCESS_USER` and a strong `ERP_ACCESS_PASSWORD` of at least 24 characters, and persist the mode in `render.yaml` to avoid Blueprint reconciliation. Keep HTTPS enabled. Basic authentication is not individual account authentication. Public mode exposes anonymous planner and discovery endpoints; provider account routes still require OAuth. Basic rate limiting is included in the multi-user update, not a complete security audit.
 
 The VPS deployment is independent of Render; do not set `ERP_RENDER_HOSTED=true` for the existing VPS startup. Browser storage is origin-specific; export important routes before moving between deployments.
-
-### Multi-user deployment acceptance
-
-All five production acceptance checks passed by user report on December 7, 2026: guest preservation, OAuth identity/import/save, disconnect/reconnect restoration, independent accounts, and map/health. All four profile UI checks also passed: themed copy dialog, cancellation, preservation of originals and profile alignment. No new mandatory environment variables or dependencies are introduced.
 
 ## Local production testing (Windows CMD)
 
@@ -129,11 +132,7 @@ Open `http://localhost:4173`. The build script selects hosted mode and embeds `h
 
 ## Checkpoint planning
 
-Use the sidebar Add Split, Rest Stop or Aid Station buttons to open a configuration dialog with the corresponding type and default name. The type is locked, the name is editable, and distance is initially blank. Clicking the route opens the dialog with a calculated distance and Split selected; the user may change the type to Rest Stop or Aid Station. Finish is not offered for new checkpoints. Off-route clicks do not create checkpoints.
-
-The dialog accepts a name, distance from route start, average speed for the preceding segment and stop duration. Split defaults to zero minutes; Rest Stop and Aid Station default to 15 minutes. Changing a map-created checkpoint type updates default names and durations without overwriting customized values. Distance and speed are preserved. Segment speeds apply in per-segment speed mode; stop duration is added after arrival.
-
-When a proposed checkpoint conflicts with the configured proximity threshold, the user can cancel, edit its location or replace the existing checkpoint. Replacement retains the existing ID and checkpoint count, cannot replace Finish, and is blocked when multiple conflicts exist. Route geometry is not changed. Validation errors are confined to the editor and clear when it closes. Discovered rest stops prepopulate the editor with their place information and approximate route distance.
+Create and manage checkpoints, segment speeds and stop durations. See **? Help** for detailed planning and checkpoint replacement workflows.
 
 ## Environment configuration
 
@@ -141,10 +140,17 @@ When a proposed checkpoint conflicts with the configured proximity threshold, th
 |---|---|---|
 | `VITE_APP_MODE` | Frontend `.env.*` | Local or hosted mode |
 | `VITE_API_BASE_URL` | Frontend `.env.*` | API base URL |
+| `VITE_WEB_ANALYTICS_ENABLED` | Frontend build | Optional analytics; disabled by default |
+| `VITE_CLOUDFLARE_ANALYTICS_TOKEN` | Frontend build | Public Cloudflare site token |
 | `PORT` | API environment | Listening port |
 | `WEB_ORIGIN` | API environment | Allowed frontend origins |
 | `DATABASE_URL` | API environment | Optional PostgreSQL connection |
 | `DATABASE_SSL` | API environment | Database TLS setting |
+| `ORS_ROUTING_ENABLED` | API environment | Enable production cycling routing |
+| `ORS_API_KEY` / `HEIGIT_API_KEY` | API environment | Server-side routing credential |
+| `ORS_BASE_URL` | API environment | Official routing base URL (default `https://api.heigit.org/openrouteservice`) |
+
+For the Render Docker deployment, set the two analytics variables in the service environment and rebuild the image to enable analytics. Do not use an ORS credential as the analytics token. See application Help for privacy details.
 
 Vite values are embedded at build time; rebuild when changing production values. Use `.env.development.local` for default development and `.env.hosted.local` for hosted development. Never put API secrets in `VITE_*` variables or commit private environment files.
 
@@ -180,6 +186,8 @@ npm test
 | `npm run test:validation` | Frontend validation and GPX conversion tests |
 | `npm run test:workflow` | Frontend API client and import workflow tests |
 | `npm run test:persistence` | Active route persistence tests |
+| `npm run test:route-update` | Route modification tests |
+| `npm run test:help` | Help content and search tests |
 | `npm run test:integration` | Production GPX parser, Pinia store, persistence fallback and timeout integration |
 | `npm run test:coverage` | Combined production TypeScript coverage |
 | `npm run test:coverage:backend` | Backend-only coverage |
@@ -187,7 +195,7 @@ npm test
 | `npm run test:report` | Save combined coverage to `rwgps-workflow-test-results.txt` |
 | `npm run verify` | Type-check, run all tests and build both workspaces |
 
-Before accepting an implementation increment, run:
+For complete local verification, run:
 
 ```sh
 npm run verify
@@ -196,7 +204,7 @@ npm run test:report
 
 `verify` stops at the first unsuccessful step. `test:report` overwrites the report file in the repository root; inspect it for failures and coverage results. Coverage commands exclude test infrastructure and report executed production TypeScript modules, not the entire Vue application or exact original TypeScript source-line coverage.
 
-The accepted Phase III baseline passed 157 automated tests (37 backend, 25 HTTP, 43 frontend validation, 30 frontend workflow, eight integration and 14 active-route persistence). Phase III was closed by user acceptance. These results predate the multi-user changes and are not a new regression result. The timeout test intentionally waits approximately 20 seconds. Persistence tests cover localStorage fallback, not full IndexedDB or browser reload wiring.
+The timeout test intentionally waits approximately 20 seconds. Persistence tests cover localStorage fallback, not full IndexedDB or browser reload wiring.
 
 ## Integrations
 
@@ -204,9 +212,9 @@ The accepted Phase III baseline passed 157 automated tests (37 backend, 25 HTTP,
 
 The NestJS API handles OAuth and read-only route listing/detail retrieval. The browser receives an encrypted HttpOnly session cookie; the OAuth token and client secret are not exposed to Vue code. No route upload, modification, deletion or synchronization is implemented. Imported routes remain in browser storage, not in the Ride with GPS account or hosted route storage.
 
-The route library combines account and pinned routes, deduplicates by route ID, and supports source and visibility filters, name search and pagination. Direct import accepts a standard HTTPS Ride with GPS route URL or numeric ID, including accessible routes discovered through Explore without pinning first. Members-only routes require provider authorization. Partial retrieval warnings indicate potentially incomplete results. The user verified 23 routes (4 account, 19 pinned; 15 public, 8 Members) after the RWGPS-013 correction. Subsequent frontend functional acceptance confirmed route library and import behavior.
+The route library combines account and pinned routes, deduplicates by route ID, and supports source and visibility filters, name search and pagination. Direct import accepts a standard HTTPS Ride with GPS route URL or numeric ID, including accessible routes discovered through Explore without pinning first. Members-only routes require provider authorization. Partial retrieval warnings indicate potentially incomplete results.
 
-Register an OAuth client with an exact callback URI and configure `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY` and `RWGPS_STATE_SECRET` on the API host. Generate two independent secrets using `openssl rand -base64 32`. Set exact allowed frontend origins and use HTTPS for deployment. Prefer same-site frontend and API domains for credentialed cookie requests. See the API README for additional details. Local development and production hosted OAuth workflows passed user testing. Automated OAuth security and frontend workflow tests passed on the earlier baseline. Public HTTPS deployment and multi-user OAuth acceptance were confirmed by the user on December 7, 2026.
+Register an OAuth client with an exact callback URI and configure `RWGPS_API_KEY`, `RWGPS_CLIENT_ID`, `RWGPS_CLIENT_SECRET`, `RWGPS_REDIRECT_URI`, `RWGPS_RETURN_URL`, `RWGPS_SESSION_ENCRYPTION_KEY` and `RWGPS_STATE_SECRET` on the API host. Generate two independent secrets using `openssl rand -base64 32`. Set exact allowed frontend origins and use HTTPS for deployment. Prefer same-site frontend and API domains for credentialed cookie requests. See the API README for additional details.
 
 ## Guest and connected workspaces
 
@@ -216,9 +224,9 @@ At startup ERP attempts to resolve account identity before restoring the workspa
 
 ### Rest Stop Discovery
 
-Search the route corridor for convenience stores/supermarkets, fuel stations, cafés/restaurants, public toilets and drinking-water points at radii of 500 m, 1 km, 2 km or 5 km. Results are shown on the map and discovery panel. Adding a result does not alter the route geometry.
+Search the route corridor for convenience stores/supermarkets, fuel stations, cafés/restaurants, public toilets and drinking-water points at radii of 500 m, 1 km, 2 km or 5 km. Results are shown on the map and discovery panel. Adding a result as a checkpoint does not alter the route geometry. Modify Route is a separate explicit workflow.
 
-The API uses configurable Overpass endpoints (`OVERPASS_API_URLS`, legacy `OVERPASS_API_URL`, and `OVERPASS_USER_AGENT`), bounded retries, a five-minute in-memory cache and a six-upstream-attempts-per-minute limit per process. Route coordinates are transmitted to the configured service. Distances are straight-line estimates, not road detours; mapped amenities and opening hours may be incomplete or outdated. Normal hosted discovery and rest stop selection passed production smoke verification by user report.
+The API uses configurable Overpass endpoints (`OVERPASS_API_URLS`, legacy `OVERPASS_API_URL`, and `OVERPASS_USER_AGENT`), bounded retries, a five-minute in-memory cache and a six-upstream-attempts-per-minute limit per process. Route coordinates are transmitted to the configured service. Distances are straight-line estimates, not road detours; mapped amenities and opening hours may be incomplete or outdated.
 
 ## Architecture and deployment status
 
@@ -226,15 +234,9 @@ The API uses configurable Overpass endpoints (`OVERPASS_API_URLS`, legacy `OVERP
 
 Build the API container from the repository root with `docker build -f apps/api/Dockerfile .`. Configure `PORT`, `WEB_ORIGIN`, optional database variables and integration secrets in the hosting environment. Use HTTPS and appropriate operational security controls. Public planning and individual Ride with GPS OAuth are supported, but ERP does not provide general server-side user accounts or account-owned route storage. Review production security and operational controls before expanding public usage.
 
-### Validation baseline — December 3, 2026
+## Active route persistence
 
-The checkpoint refinement passed all 25 user-reported local acceptance tests, including development and production hosted modes, checkpoint creation and replacement, validation cleanup, map fitting and the Austin demo. This is local validation, not certification of public deployment.
-
-Current milestone: V-C.7.6 documentation closeout. Phases I–IV and initial V-A and V-B activities are accepted. V-C security implementation and release verification are accepted; V-D follows documentation acceptance.
-
-## Active route persistence (Phase III-D.2c.1a)
-
-Both local and hosted modes restore the browser working route before mounting and autosave changes independently of My Routes. Use Load Demo route in the planner footer to replace the working route after confirmation. Storage is scoped to browser profile, origin and guest or connected account workspace; it is not hosted account storage. Export important work before clearing browser data. IndexedDB is primary; a best-effort synchronous recovery snapshot is used during saves. Very large routes may exceed localStorage quota; allow time for IndexedDB commits before closing. Concurrent tabs are not coordinated. Run `npm run test:persistence` (14 tests), `npm run verify`, and `npm run test:report`. The 157-test count refers to the earlier accepted baseline. Hosted guest/account restoration and independent account behavior passed user-reported production acceptance; internal IndexedDB behavior was not independently instrumented.
+Both local and hosted modes restore the browser working route before mounting and autosave changes independently of My Routes. Use Load Demo route in the planner footer to replace the working route after confirmation. Storage is scoped to browser profile, origin and guest or connected account workspace; it is not hosted account storage. Export important work before clearing browser data. IndexedDB is primary; a best-effort synchronous recovery snapshot is used during saves. Very large routes may exceed localStorage quota; allow time for IndexedDB commits before closing. Concurrent tabs are not coordinated.
 
 ## Production operations and issue reporting
 
@@ -243,35 +245,8 @@ Both local and hosted modes restore the browser working route before mounting an
 - [System Status](https://stats.uptimerobot.com/Jokvybmb5b) — three UptimeRobot Free monitors at five-minute intervals, with downtime and recovery email notifications, accepted December 8, 2026.
 - [GitHub Issues](https://github.com/georgedias/route_planner/issues) — official issue tracker; see [contributor guidance](CONTRIBUTING.md) and [private security reporting](SECURITY.md).
 
-Review Render CPU, memory, bandwidth, HTTP 429 metrics and logs weekly; review OAuth functionality monthly and after relevant changes. The initial resource assessment showed approximately 24% memory and 0–1% CPU utilization over 12 hours. These are initial observations, not long-term guarantees. Database remains disabled by design. ERP-ENH-006 is closed; ERP-ENH-005 remains open.
+Review Render CPU, memory, bandwidth, HTTP 429 metrics and logs weekly; review OAuth functionality monthly and after relevant changes. Database remains disabled by design.
 
-### Accepted security maintenance release
+### Security considerations
 
-The release retains existing dependency versions and rate thresholds, adds bounded Overpass responses (4 MiB), HTTPS-only configured Overpass URLs without redirects, sanitized upstream error logging, explicit JSON (1 MiB) and form (100 KiB) body limits, hosted HTTPS origin validation, camera/microphone restrictions, framework header removal and sampled rate-limit rejection telemetry. Proxy trust remains unchanged pending topology validation. OAuth disconnect distinguishes local session removal from confirmed provider revocation. CSP, HSTS ownership, PKCE support, distributed revocation, container scanning and database TLS verification remain separate follow-up items.
-
-On December 10, 2026, v1.0.1 was accepted as the official production baseline by user report: all six regression/deployment checks, eight production smoke checks and eight release publication checks passed. Both npm audits reported zero vulnerabilities. This does not establish container vulnerability status. The verified production commit was tagged and the stable GitHub release published; v1.0.0 remains preserved. No independent live verification is claimed.
-
-| Identifier | Activity | Disposition |
-|---|---|---|
-| ERP-SEC-001 | OAuth PKCE support | Open |
-| ERP-SEC-002 | Stateless session revocation | Accepted residual risk |
-| ERP-SEC-003 | Disconnect and session cleanup | Resolved |
-| ERP-SEC-004 | HTTP headers | Partial; CSP and HSTS ownership remain |
-| ERP-SEC-005 | Trusted origins | Resolved |
-| ERP-SEC-006 | Overpass response safeguards | Resolved |
-| ERP-SEC-007 | Log sanitization | Resolved |
-| ERP-SEC-008 | Container vulnerability scanning | Open |
-| ERP-SEC-009 | Database TLS verification | Deferred to V-F before activation |
-| ERP-SEC-010 | Request body limits | Resolved |
-| ERP-ENH-005 | Rate limiting and proxy trust | Partial; topology validation remains |
-
-## Next planned release — v1.1.0
-
-| Identifier | Approved v1.1.0 scope |
-|---|---|
-| ERP-PERF-001 | Frontend bundle optimization; targets after baseline assessment |
-| ERP-ENH-007 | About dialog, build metadata and API version endpoint |
-| ERP-ENH-008 | Elevation units synchronized with distance units (mi/ft, km/m) |
-| ERP-ENH-009 | Ride with GPS page sizes 10, 25, 50, 100; default 25 |
-
-All 28 functional enhancement acceptance criteria remain approved. Implementation follows V-C documentation acceptance and V-D baseline assessment. Plan one consolidated implementation, regression cycle and production deployment, subject to defect correction. Provider pagination capabilities must be assessed before implementation. These features are not yet released.
+See [SECURITY.md](SECURITY.md) for reporting and the API documentation for operational safeguards.

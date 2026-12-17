@@ -47,6 +47,12 @@ select {
   color: #43d99b;
   transform: rotate(-25deg);
 }
+.about-dialog-brand-mark {
+  font-size: 29px;
+  line-height: 0;
+  color: #43d99b;
+  transform: rotate(-25deg);
+}
 .brand strong,
 .brand span {
   display: block;
@@ -1299,4 +1305,54 @@ td:first-child {
 .rwgps-search select:disabled, .rwgps-pagination select:disabled {
   opacity: .6;
   cursor: not-allowed;
+}
+
+/* Map-driven route modification uses the same panel and button styles as the planner. */
+.route-discovery-popup .maplibregl-popup-content { background: #142438; color: #e8eef6; padding: 0; border-radius: 8px; }
+.route-discovery-popup .maplibregl-popup-close-button { color: #e8eef6; font-size: 20px; padding: 2px 8px; }
+.route-discovery-popup .maplibregl-popup-tip { border-top-color: #142438; border-bottom-color: #142438; }
+.route-discovery-menu.panel { display: grid; gap: 8px; padding: 14px 24px 14px 14px; min-width: 210px; }
+.route-discovery-menu .secondary-btn { text-align: left; }
+.route-discovery-menu .secondary-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+.elevation-toggle { width: 100%; background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; font-family: inherit; }
+.elevation-toggle:focus-visible { outline: 2px solid #51b8ff; outline-offset: 4px; }
+.elevation-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; font-size: 11px; color: #8da3b8; }
+.elevation-summary strong { display: block; color: #f0f5fb; margin-top: 4px; font-size: 13px; }
+.elevation-warning { margin-top: 8px; }
+#elevation-profile-body { margin-top: 12px; }
+
+/* Available route undo: one brief, non-repeating highlight. */
+.route-undo-panel {
+  padding: 15px;
+  border-color: #eab308;
+}
+.route-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 10px 15px;
+  border: 1px solid #facc15;
+  border-radius: 6px;
+  background: #eab308;
+  color: #17212b;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  animation: route-undo-highlight 800ms ease-out 1;
+}
+.route-undo-btn svg { flex-shrink: 0; }
+.route-undo-btn:not(:disabled):hover { background: #facc15; }
+.route-undo-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.route-undo-btn:disabled { opacity: .65; cursor: not-allowed; }
+.route-undo-description { margin: 8px 0 0; color: #facc15; font-size: 12px; }
+@keyframes route-undo-highlight {
+  from { box-shadow: 0 0 0 5px #facc1580; }
+  to { box-shadow: 0 0 0 0 #facc1500; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-undo-btn { animation: none; }
 }

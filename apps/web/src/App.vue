@@ -18,12 +18,108 @@
   // The route store is the single source of truth for the current route and its checkpoints.
   // It is persisted to local storage and restored on page load.   
 
+  import type { MapModificationSelection, ModificationMode, ModificationDraft } from './services/routeModificationDraft'
+  import { mapDestination, type CustomDestination } from './services/customDestinationSelection'
+  import { buildRoutePreview, type PreviewVisibility } from './services/routePreview'
+  import type { CalculationResult } from './services/routeCalculation'
   import { buildMetadata } from './buildMetadata'
   import { formatElevation, elevationStats, elevationDistances, nearestElevationIndex } from './utils/elevationUnits'
   const HelpPage = defineAsyncComponent(() => import('./components/HelpPage.vue'))
   const AboutDialog = defineAsyncComponent(() => import('./components/AboutDialog.vue'))
+  const RouteModificationDialog = defineAsyncComponent(() => import('./components/RouteModificationDialog.vue'))
+  const routeModificationOpen = ref(false)
+  const routeModificationSelection = ref<MapModificationSelection | null>(null)
+  let previewLabels: maplibregl.Marker[] = []
+  const routePreview = ref<CalculationResult | null>(null)
+  const previewVisibility = ref<PreviewVisibility>({ candidate: true, affected: true, markers: true })
+  const selectingDestination = ref(false)
+  const selectedDestination = ref<CustomDestination | null>(null)
+  let destinationMarker: maplibregl.Marker | null = null
+  let previousCursor = ''
+  function startDestinationSelection() {
+    if (!map || !mapReady.value || routePreview.value || selectingDestination.value) return
+    closeDiscoveryPopup()
+    selectedDestination.value = null
+    previousCursor = map.getCanvas().style.cursor
+    map.getCanvas().style.cursor = 'crosshair'
+    selectingDestination.value = true
+    // Wait for the modal to close and the selection panel to render.
+    void nextTick().then(() => {
+      if (!selectingDestination.value) return
+      const panel = mapEl.value?.closest('.map-panel')
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      panel?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start', inline: 'nearest' })
+    })
+  }
+  function stopDestinationSelection() {
+    destinationMarker?.remove(); destinationMarker = null
+    if (selectingDestination.value && map) map.getCanvas().style.cursor = previousCursor
+    selectingDestination.value = false
+    selectedDestination.value = null
+  }
+  function pickDestination(longitude: number, latitude: number) {
+    if (!map || !selectingDestination.value) return
+    const point = mapDestination(longitude, latitude)
+    if (!point) return
+    selectedDestination.value = point
+    if (!destinationMarker) destinationMarker = new maplibregl.Marker({ color: '#36d399' }).setLngLat([point.longitude, point.latitude]).addTo(map)
+    else destinationMarker.setLngLat([point.longitude, point.latitude])
+  }
+  function closeRouteModification() { stopDestinationSelection(); routePreview.value = null; routeModificationOpen.value = false; refreshPreview(false) }
+  function setRoutePreview(result: CalculationResult | null) { routePreview.value = result; refreshPreview(!!result) }
+  function setPreviewVisibility(value: PreviewVisibility) { previewVisibility.value = value; refreshPreview(false) }
+  function refreshPreview(fit = false) {
+    if (!map || !mapReady.value) return
+    const source = map.getSource('route-modification-preview') as GeoJSONSource | undefined
+    if (!source) return
+    previewLabels.forEach(marker => marker.remove()); previewLabels = []
+    if (!routePreview.value) { source.setData({ type: 'FeatureCollection', features: [] }); return }
+    try {
+      const preview = buildRoutePreview(store.route, routePreview.value, previewVisibility.value)
+      source.setData(preview.geojson)
+      for (const feature of preview.geojson.features) {
+        if (feature.geometry.type !== 'Point' || !('label' in feature.properties)) continue
+        const label = document.createElement('span')
+        label.textContent = String(feature.properties.label)
+        label.style.cssText = 'font:600 11px Arial;color:white;background:#142334e6;padding:3px 5px;border-radius:3px;white-space:nowrap;pointer-events:none;'
+        previewLabels.push(new maplibregl.Marker({ element: label, anchor: 'bottom', offset: [0, -12] }).setLngLat(feature.geometry.coordinates).addTo(map))
+      }
+      if (fit) {
+        const bounds = new maplibregl.LngLatBounds()
+        preview.fitPoints.forEach(p => bounds.extend(p))
+        map.fitBounds(bounds, { padding: 65, maxZoom: 16, duration: 0 })
+      }
+    } catch (e) { console.error('Route preview invalid', e); closeRouteModification(); source.setData({ type: 'FeatureCollection', features: [] }) }
+  }
+  watch(routePreview, value => { if (!value) refreshPreview(false) })
+  let discoveryPopup: maplibregl.Popup | null = null
+  function closeDiscoveryPopup() { discoveryPopup?.remove(); discoveryPopup = null }
+  function openRouteModification(selection: MapModificationSelection | null = null) {
+    if (routeModificationOpen.value) return
+    closeDiscoveryPopup()
+    routeModificationSelection.value = selection
+    routeModificationOpen.value = true
+  }
   const aboutOpen = ref(false)
   const store = useRouteStore()
+  watch(() => JSON.stringify(store.route), () => { if (selectingDestination.value) closeRouteModification() }, { flush: 'sync' })
+  async function applyModification(draft: ModificationDraft, result: CalculationResult) {
+    try { await store.applyRouteModification(draft, result); closeRouteModification() }
+    catch (e) { store.error = e instanceof Error ? e.message : 'Unable to apply route modification.' }
+  }
+  async function undoModification() {
+    if (routeModificationOpen.value || store.transactionBusy || !store.canUndoModification) return
+    try { await store.undoRouteModification() }
+    catch (e) { store.error = e instanceof Error ? e.message : 'Unable to undo route modification.' }
+  }
+  const elevationExpanded = ref(false)
+  const elevationPreferenceKey = 'endurance-route-planner:elevation-expanded'
+  try { elevationExpanded.value = localStorage.getItem(elevationPreferenceKey) === 'true' } catch { /* preference is optional */ }
+  function toggleElevation() {
+    elevationExpanded.value = !elevationExpanded.value
+    profileIndex.value = null
+    try { localStorage.setItem(elevationPreferenceKey, String(elevationExpanded.value)) } catch { /* preference is optional */ }
+  }
   const settings = useAppSettingsStore()
   const demoRouteSnapshot = inject<string>('erp-demo-route')
   const demoWarningOpen = ref(false)
@@ -945,6 +1041,42 @@
     }
   }
 
+  function showDiscoveryPopup(placeId: string) {
+    const place = poiResults.value.find(p => p.id === placeId)
+    if (!map || !place) return
+    closeDiscoveryPopup()
+    const content = document.createElement('div')
+    content.className = 'route-discovery-menu panel'
+    const addText = (tag: string, value: string, className: string) => {
+      const element = document.createElement(tag)
+      element.className = className
+      element.textContent = value
+      content.append(element)
+    }
+    addText('strong', place.name || 'Unnamed place', 'poi-result-title')
+    addText('div', poiCategoryLabels[place.category], 'poi-result-category')
+    addText('div', `${displayDistance(place.distanceFromRouteKm, 2)} ${unitLabel.value} from route · ${displayDistance(place.distanceAlongRouteKm, 1)} ${unitLabel.value} along route`, 'poi-result-meta')
+    if (place.tags.opening_hours) addText('div', `Mapped hours: ${place.tags.opening_hours}`, 'poi-result-meta')
+    const canModify = store.route.coordinates.length >= 2 && store.route.checkpoints.some(cp => cp.type !== 'finish')
+    const actions: [ModificationMode, string][] = [['out-and-back', 'Add out and back'], ['reroute', 'Add localized reroute']]
+    for (const [mode, label] of actions) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'secondary-btn'
+      button.textContent = label
+      button.disabled = !canModify
+      button.setAttribute('aria-haspopup', 'dialog')
+      button.addEventListener('click', () => {
+        if (poiResults.value.some(p => p.id === placeId)) openRouteModification({ placeId, mode })
+      })
+      content.append(button)
+    }
+    if (!canModify) addText('div', 'Add a non-finish checkpoint first.', 'poi-result-meta')
+    discoveryPopup = new maplibregl.Popup({ className: 'route-discovery-popup', closeOnClick: false, maxWidth: '300px', offset: 12 })
+      .setLngLat([place.longitude, place.latitude]).setDOMContent(content).addTo(map)
+  }
+  watch(poiResults, closeDiscoveryPopup, { flush: 'sync' })
+
   // Push current reactive route/checkpoint data into the existing MapLibre sources.
   function refreshMap() {
     if (!map || !mapReady.value) return
@@ -1058,10 +1190,18 @@
             'circle-stroke-color': '#ffffff',
           },
         })
+        map.addSource('route-modification-preview', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+        map.addLayer({ id: 'preview-affected', type: 'line', source: 'route-modification-preview', filter: ['==', ['get', 'role'], 'affected'], paint: { 'line-color': '#f2b34d', 'line-width': 7, 'line-dasharray': [2, 1] } }, 'checkpoint-circles')
+        map.addLayer({ id: 'preview-candidate', type: 'line', source: 'route-modification-preview', filter: ['==', ['get', 'role'], 'candidate'], paint: { 'line-color': '#36d399', 'line-width': 5, 'line-dasharray': [2, 1] } }, 'checkpoint-circles')
+        map.addLayer({ id: 'preview-markers', type: 'circle', source: 'route-modification-preview', filter: ['match', ['get', 'role'], ['anchor', 'destination'], true, false], paint: { 'circle-radius': 9, 'circle-color': ['match', ['get', 'role'], 'destination', '#36d399', '#168cf5'], 'circle-stroke-width': 2, 'circle-stroke-color': '#fff' } })
+
         map.on('click', (e) => {
-          if (!map || store.route.coordinates.length < 2) return
+          if (selectingDestination.value) { pickDestination(e.lngLat.lng, e.lngLat.lat); return }
+          if (!map || routePreview.value || store.route.coordinates.length < 2) return
           // Clicking a discovered place selects that marker; it must not also add a split.
-          if (map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] }).length) return
+          const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
+          if (discovered) { showDiscoveryPopup(String(discovered.properties.id)); return }
+          closeDiscoveryPopup()
           const hit = map.queryRenderedFeatures(e.point, { layers: ['checkpoint-circles'] })[0]
           if (hit) {
             const checkpoint = store.route.checkpoints.find((cp) => cp.id === hit.properties.id)
@@ -1077,6 +1217,15 @@
           const km = Number(nearest.properties.location)
           requestCheckpoint('split', km, undefined, true)
         })
+        map.on('contextmenu', (e) => {
+          if (selectingDestination.value) { e.preventDefault(); e.originalEvent.preventDefault(); return }
+          if (!map || routePreview.value) return
+          const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
+          if (!discovered) return
+          e.preventDefault()
+          e.originalEvent.preventDefault()
+          showDiscoveryPopup(String(discovered.properties.id))
+        })
         const bounds = new maplibregl.LngLatBounds()
         store.route.coordinates.forEach((c) => bounds.extend(c))
         store.route.checkpoints.forEach((cp) => {
@@ -1085,6 +1234,7 @@
         map.resize()
         map.fitBounds(bounds, { padding: 55, duration: 0 })
         mapReady.value = true
+        refreshPreview(!!routePreview.value)
         if (pendingRouteFit) fitRoute()
         refreshMap()
         map.once('idle', () => {
@@ -1259,6 +1409,8 @@
     }
     const updated = { ...draft, name: draft.name.trim() }
     if (updated.type === 'finish') updated.distanceKm = store.route.targetDistanceKm
+    if (updated.type !== 'finish' && updated.distanceKm !== store.route.checkpoints.find(cp => cp.id === updated.id)?.distanceKm) updated.coordinates = undefined
+    if (updated.type !== 'finish' && updated.distanceKm >= store.route.targetDistanceKm) { checkpointEditorError.value = 'Checkpoint must precede Finish.'; return }
     store.updateCheckpoint(updated)
     checkpointEditorError.value = ''
     store.setNotice(`${typeLabel(updated.type)} “${updated.name}” updated.`)
@@ -1314,11 +1466,13 @@
     initMap()
     if (new URLSearchParams(window.location.search).has('rwgps')) void openRideWithGps()
   })
-  onBeforeUnmount(() => map?.remove())
+  onBeforeUnmount(() => { stopDestinationSelection(); closeDiscoveryPopup(); previewLabels.forEach(marker => marker.remove()); map?.remove() })
 </script>
 
 <template>
-  <div class="app-shell">
+  <div v-if="store.transactionBusy" role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#172a3b;color:white;padding:12px;text-align:center">Saving route transaction…</div>
+  <div class="app-shell" :inert="store.transactionBusy || undefined">
+    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
@@ -1770,7 +1924,8 @@
         </div>
         <div class="sidebar-foot">
           <span>ROUTE GEOMETRY</span><strong>Preserve original roads</strong
-          ><small>Rerouting will be an optional future feature.</small>
+          ><small>Relocate an existing checkpoint via a route detour.</small>
+          <button type="button" class="secondary-btn" style="width: 100%; margin-top: 10px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || !store.route.checkpoints.some(cp => cp.type !== 'finish')" @click="openRouteModification()">Modify Route</button>
         </div>
       </aside>
 
@@ -1789,13 +1944,28 @@
               the imported route. The map still shows the original track.</span
             >
           </div>
-          <div class="map-help">Click route to add a checkpoint</div>
+          <div class="map-help">{{ selectingDestination ? 'SELECT DESTINATION · Click map to position the marker' : routePreview ? 'TEST PREVIEW · Pan and zoom to inspect' : 'Click route to add a checkpoint · Click a discovered place to modify route' }}</div>
+        </div>
+        <div id="route-preview-panel" v-show="routePreview || selectingDestination"></div>
+        <div v-if="store.canUndoModification" class="panel route-undo-panel">
+          <button type="button" class="route-undo-btn" :disabled="routeModificationOpen || store.transactionBusy"
+            title="Restore the route to its state before the last modification"
+            aria-describedby="route-undo-description" @click="undoModification">
+            <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />
+            </svg>
+            Undo route modification
+          </button>
+          <p id="route-undo-description" class="route-undo-description">Restore the route to its previous state.</p>
         </div>
         <div class="elevation-panel panel">
-          <div class="panel-heading">
-            ⌁ Elevation profile
-            <span class="muted">{{ formatElevation(elevationGain, unitLabel) }} estimated gain</span>
-          </div>
+          <button type="button" class="panel-heading elevation-toggle" :aria-expanded="elevationExpanded" aria-controls="elevation-profile-body" @click="toggleElevation">
+            <span>⌁ Elevation profile</span><span class="muted">{{ elevationExpanded ? 'Collapse' : 'Expand' }} {{ elevationExpanded ? '▴' : '▾' }}</span>
+          </button>
+          <div class="elevation-summary"><span>Gain <strong>{{ formatElevation(elevationGain, unitLabel) }}</strong></span><span>Loss <strong>{{ formatElevation(elevationSummary.loss, unitLabel) }}</strong></span><span>Min <strong>{{ formatElevation(elevationSummary.min, unitLabel) }}</strong></span><span>Max <strong>{{ formatElevation(elevationSummary.max, unitLabel) }}</strong></span></div>
+          <div v-if="!elevationPath" class="empty-chart">Elevation data is not available in this route file.</div>
+          <div v-else-if="store.route.elevations.some(v => v === null)" class="muted elevation-warning">Elevation incomplete — gain and loss are partial estimates.</div>
+          <div id="elevation-profile-body" v-show="elevationExpanded">
           <div v-if="elevationPath" class="elevation-chart">
             <svg viewBox="0 0 1000 180" preserveAspectRatio="none" tabindex="0" aria-label="Elevation profile. Use arrow keys to inspect points." @pointermove="selectElevation" @pointerdown="selectElevation" @pointerleave="profileIndex = null" @keydown.left.prevent="stepElevation(-1)" @keydown.right.prevent="stepElevation(1)">
               <defs>
@@ -1815,7 +1985,6 @@
               <g v-if="profilePoint"><line :x1="profilePoint.x" :x2="profilePoint.x" y1="0" y2="180" stroke="currentColor" vector-effect="non-scaling-stroke"/><circle :cx="profilePoint.x" :cy="profilePoint.y" r="5" fill="#4cdb9a"/></g>
             </svg>
             <div class="chart-axis chart-inspection" aria-live="polite"><span v-if="profilePoint">{{ displayDistance(profilePoint.distance) }} {{ unitLabel }} · {{ formatElevation(profilePoint.value, unitLabel) }}</span><span v-else-if="profileIndex !== null">Elevation unavailable at this point</span><span v-else>Hover or use arrow keys to inspect elevation</span></div>
-            <div class="chart-axis chart-statistics"><span>Min {{ formatElevation(elevationSummary.min, unitLabel) }}</span><span>Max {{ formatElevation(elevationSummary.max, unitLabel) }}</span><span>Loss {{ formatElevation(elevationSummary.loss, unitLabel) }}</span></div>
             <div class="chart-axis chart-distance">
               <span>0 {{ unitLabel }}</span
               ><span>{{ displayDistance(store.distanceKm * 0.25, 0) }} {{ unitLabel }}</span
@@ -1824,7 +1993,7 @@
               ><span>{{ displayDistance(store.distanceKm, 0) }} {{ unitLabel }}</span>
             </div>
           </div>
-          <div v-else class="empty-chart">Elevation data is not available in this route file.</div>
+          </div>
         </div>
         <div class="table-panel panel">
           <div class="panel-heading checkpoint-table-heading">
@@ -2030,7 +2199,7 @@
           <div>
             <span class="section-label">ROUTE PLANNING</span>
             <h2 id="checkpoint-editor-title">{{ creatingCheckpoint ? "Add checkpoint" : "Edit checkpoint" }}</h2>
-            <p>Configure every planning value for this checkpoint.</p>
+            <p>Configure every planning value for this checkpoint. Planning-only changes preserve course geometry. External routing is not enabled.</p>
           </div>
           <button class="modal-close" aria-label="Close editor" @click="closeEditor">×</button>
         </div>

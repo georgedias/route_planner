@@ -1,0 +1,20 @@
+const test=require('node:test'), assert=require('node:assert/strict'), path=require('node:path'), fs=require('node:fs');
+const {loadTs}=require('./rwgps-ts-loader.cjs');
+const {helpTopics}=loadTs(path.resolve(__dirname,'../apps/web/src/help/helpTopics.ts'));
+const {searchHelp,highlightHelp}=loadTs(path.resolve(__dirname,'../apps/web/src/help/helpSearch.ts'));
+const search=q=>searchHelp(helpTopics,q);
+test('all original help topics and unique identifiers retained',()=>{assert.equal(helpTopics.length,18);assert.equal(new Set(helpTopics.map(t=>t.id)).size,18);for(const id of ['about','getting-started','route-planning','checkpoints','speed-timing','files','rwgps','discovery','printing','settings','availability'])assert.ok(helpTopics.some(t=>t.id==='help-'+id))});
+test('empty and whitespace queries browse original order',()=>{assert.deepEqual(search(''),helpTopics);assert.deepEqual(search('  '),helpTopics)});
+test('case insensitive partial title search',()=>assert.equal(search('UNDO')[0].id,'help-undo'));
+test('synonym search',()=>assert.equal(search('rollback')[0].id,'help-undo'));
+test('multiple terms require all matches',()=>{assert.equal(search('amber restor')[0].id,'help-undo');assert.deepEqual(search('undo xyzzy'),[])});
+test('content search finds provider errors',()=>assert.equal(search('403 entitlement')[0].id,'help-routing'));
+test('no matches and punctuation treated literally',()=>{assert.deepEqual(search('xyzzy'),[]);assert.deepEqual(search('.*'),[])});
+test('title ranks above keyword and body with stable ties',()=>{const topics=[{id:'a',title:'Other',category:'x',summary:'undo',keywords:[],blocks:[]},{id:'b',title:'Other',category:'x',summary:'',keywords:['undo'],blocks:[]},{id:'c',title:'Undo',category:'x',summary:'',keywords:[],blocks:[]}];assert.deepEqual(searchHelp(topics,'undo').map(t=>t.id),['c','b','a'])});
+test('highlight preserves text and matches case insensitive partial words',()=>{const parts=highlightHelp('Undo and UNDO','und');assert.equal(parts.map(p=>p.text).join(''),'Undo and UNDO');assert.deepEqual(parts.filter(p=>p.match).map(p=>p.text),['Und','UND'])});
+test('highlight literal punctuation and overlapping terms',()=>{assert.deepEqual(highlightHelp('a.*b','.*'),[{text:'a',match:false},{text:'.*',match:true},{text:'b',match:false}]);assert.equal(highlightHelp('undo','un undo')[0].text,'undo')});
+test('search does not mutate topic data',()=>{const before=JSON.stringify(helpTopics);search('route');assert.equal(JSON.stringify(helpTopics),before)});
+test('help page has accessible search, navigation and safe text rendering',()=>{const s=fs.readFileSync(path.resolve(__dirname,'../apps/web/src/components/HelpPage.vue'),'utf8');for(const token of ['aria-live="polite"','for="help-search"','tabindex="-1"','clearSearch','scrollIntoView','<mark','Back to Route Planner','Open Settings'])assert.ok(s.includes(token));assert.ok(!s.includes('v-html'));assert.ok(!s.includes('fetch('))});
+
+test('all topic titles are unnumbered and instructional ordered lists remain',()=>{assert.ok(helpTopics.every(t=>!/^\s*\d+[.)]\s/.test(t.title)));assert.equal(helpTopics.flatMap(t=>t.blocks).filter(b=>b.kind==='ol').length,6);assert.equal(search('getting started')[0].title,'Getting started')});
+test('search results are unnumbered while topic navigation uses stable IDs',()=>{const s=fs.readFileSync(path.resolve(__dirname,'../apps/web/src/components/HelpPage.vue'),'utf8');assert.ok(s.includes('<ul v-else class="help-results">'));assert.ok(!s.includes('<ol v-else class="help-results">'));assert.match(s,/\.help-results\s*\{[^}]*list-style:none/);assert.ok(s.includes(':id="topic.id"'));assert.ok(s.includes(':is="block.kind"'))});

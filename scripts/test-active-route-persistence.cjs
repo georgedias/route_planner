@@ -24,3 +24,56 @@ test('AP-011 unavailable storage surfaces warning',async()=>{globalThis.localSto
 test('AP-012 recovery snapshot takes precedence over legacy fallback',async()=>{values.set('endurance-route-planner:active-route',JSON.stringify({...fixture(),name:'Old'}));await new LocalRouteRepository().saveActiveRoute(fixture());assert.equal((await new LocalRouteRepository().loadActiveRoute()).name,'Working route')})
 test('AP-013 invalid coordinate and checkpoint values rejected',()=>{assert.equal(isActiveRoute({...fixture(),coordinates:[[999,0],[0,0]]}),false);assert.equal(isActiveRoute({...fixture(),checkpoints:[{...fixture().checkpoints[0],distanceKm:-1}]}),false)})
 test('AP-014 debounce saves without explicit flush',async()=>{const repo=new LocalRouteRepository(),r=fixture();const auto=createActiveRouteAutosave(repo,()=>r,noWarning);auto.schedule();await new Promise(resolve=>setTimeout(resolve,300));assert.deepEqual(await repo.loadActiveRoute(),r)})
+
+// FR-F001/002: deterministic interleavings, without timers or real network calls.
+function deferred() { let release; const promise = new Promise(resolve => { release = resolve }); return {promise, release} }
+test('FR-AP-001 edit during original save cancels replacement and persists edit', async () => {
+  const r = fixture(), gate = deferred(), entered = deferred(), writes = []
+  const auto = createActiveRouteAutosave({saveActiveRoute: async v => { writes.push(v.name); if (writes.length === 1) { entered.release(); await gate.promise } }}, () => r, noWarning)
+  const tx = auto.commit(JSON.stringify(r), {...r,name:'Candidate'}, () => assert.fail('published'))
+  await entered.promise; r.name = 'Concurrent edit'; auto.schedule(); gate.release()
+  await assert.rejects(tx,/changed during save/); await auto.flush()
+  assert.deepEqual(writes,['Working route','Concurrent edit'])
+})
+test('FR-AP-002 edit during failed replacement is not discarded', async () => {
+  const r = fixture(), gate = deferred(), entered = deferred(), writes = []
+  const auto = createActiveRouteAutosave({saveActiveRoute: async v => { writes.push(v.name); if(v.name==='Candidate') { entered.release(); await gate.promise; throw Error('write failed') } }}, () => r, noWarning)
+  const tx = auto.commit(JSON.stringify(r), {...r,name:'Candidate'}, () => assert.fail('published'))
+  await entered.promise; r.name='Concurrent edit'; auto.schedule(); gate.release()
+  await assert.rejects(tx,/write failed/); await auto.flush()
+  assert.deepEqual(writes,['Working route','Candidate','Concurrent edit'])
+})
+test('FR-AP-003 failed recovery warns and retries latest active route', async () => {
+  const r = fixture(), gate = deferred(), entered = deferred(), writes = [], warnings = []
+  const auto = createActiveRouteAutosave({saveActiveRoute: async v => { writes.push(v.name); if(writes.length===2) { entered.release(); await gate.promise } if(writes.length===3) throw Error('recovery failed') }}, () => r, v=>warnings.push(v))
+  const tx = auto.commit(JSON.stringify(r), {...r,name:'Candidate'}, () => assert.fail('published'))
+  await entered.promise; r.name='Concurrent edit'; auto.schedule(); gate.release()
+  await assert.rejects(tx,/recovery failed/); await auto.flush()
+  assert.deepEqual(writes,['Working route','Candidate','Concurrent edit','Concurrent edit']); assert.equal(warnings.length,1)
+})
+test('FR-AP-004 edit during recovery is persisted after recovery completes', async () => {
+  const r = fixture(), candidate = deferred(), entered = deferred(), recovery = deferred(), recovering = deferred(), writes = []
+  const auto = createActiveRouteAutosave({saveActiveRoute: async v => { writes.push(v.name); if(writes.length===2) { entered.release(); await candidate.promise } if(writes.length===3) { recovering.release(); await recovery.promise } }}, () => r, noWarning)
+  const tx = auto.commit(JSON.stringify(r), {...r,name:'Candidate'}, () => assert.fail('published'))
+  await entered.promise; r.name='Edit one'; auto.schedule(); candidate.release()
+  await recovering.promise; r.name='Edit two'; auto.schedule(); recovery.release()
+  await assert.rejects(tx,/changed during save/); await auto.flush()
+  assert.deepEqual(writes,['Working route','Candidate','Edit one','Edit two'])
+})
+test('FR-AP-005 workspace save cannot overlap an exclusive transaction', async () => {
+  let r = fixture(); const gate = deferred(), entered = deferred(), writes = []
+  const auto = createActiveRouteAutosave({saveActiveRoute: async v => { writes.push(v.name); if(writes.length===1) { entered.release(); await gate.promise } }}, () => r, noWarning)
+  const next = {...r,name:'Candidate'}; const tx = auto.commit(JSON.stringify(r),next,()=>{r=next;auto.schedule()})
+  await entered.promise; await assert.rejects(auto.persistCurrent(),/Another route transaction/); gate.release(); await tx
+  await auto.persistCurrent(); assert.deepEqual(writes,['Working route','Candidate','Candidate'])
+})
+test('FR-AP-006 workspace save propagates storage failure', async () => {
+  const auto = createActiveRouteAutosave({saveActiveRoute:async()=>{throw Error('storage unavailable')}},fixture,noWarning)
+  await assert.rejects(auto.persistCurrent(),/storage unavailable/)
+})
+test('FR-AP-007 workspace save waits for pending autosave and saves latest snapshot', async () => {
+  const r=fixture(), gate=deferred(), writes=[]
+  const auto=createActiveRouteAutosave({saveActiveRoute:async v=>{writes.push(v.name);if(writes.length===1)await gate.promise}},()=>r,noWarning)
+  auto.schedule();const pending=auto.flush();r.name='Latest';auto.schedule();const save=auto.persistCurrent();gate.release();await pending;await save
+  assert.deepEqual(writes,['Working route','Latest'])
+})

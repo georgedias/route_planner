@@ -1,9 +1,12 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { along, length, lineString, nearestPointOnLine } from '@turf/turf'
 import type { DistanceUnit, Position, RouteCheckpoint, RoutePlan } from '../types/route'
 import { parseRouteFile } from '../services/routeFiles'
 import { KM_PER_MILE } from '../config/appConfig'
+import { prepareRouteApplication, prepareRouteUndo, type RouteUndo } from '../services/routeTransaction'
+import type { ModificationDraft } from '../services/routeModificationDraft'
+import type { CalculationResult } from '../services/routeCalculation'
 import { useAppSettingsStore } from './settingsStore'
 
 /*
@@ -312,6 +315,7 @@ export const useRouteStore = defineStore('route', () => {
     return true
   }
   function removeCheckpoint(id: string) {
+    if (route.value.checkpoints.some(c => c.id === id && c.type === 'finish')) return
     route.value.checkpoints = route.value.checkpoints.filter((c) => c.id !== id)
   }
   function updateCheckpoint(cp: RouteCheckpoint) {
@@ -402,11 +406,44 @@ export const useRouteStore = defineStore('route', () => {
       error.value = e instanceof Error ? e.message : 'Unable to import this route.'
     }
   }
+  const undoSnapshot = ref<RouteUndo | null>(null)
+  const canUndoModification = computed(() => !!undoSnapshot.value && JSON.stringify(route.value) === undoSnapshot.value.after)
+  watch(route, () => { if (undoSnapshot.value && !canUndoModification.value) undoSnapshot.value = null }, { deep: true, flush: 'sync' })
+  type Commit = (before: string, next: RoutePlan, publish: () => void) => Promise<void>
+  let commit: Commit | undefined
+  const transactionBusy = ref(false)
+  function configureTransaction(value: Commit) { commit = value }
+  async function applyRouteModification(draft: ModificationDraft, result: CalculationResult) {
+    if (!commit || transactionBusy.value) throw new Error('Route persistence unavailable or busy.')
+    const prepared = prepareRouteApplication(route.value, draft, result)
+    transactionBusy.value = true
+    try { await commit(prepared.undo.before, prepared.route, () => {
+      route.value = prepared.route
+      undoSnapshot.value = prepared.undo
+    }); error.value = ''; notice.value = 'Route modification applied and saved.' }
+    finally { transactionBusy.value = false }
+  }
+  async function undoRouteModification() {
+    if (!commit || transactionBusy.value) throw new Error('Route persistence unavailable or busy.')
+    if (!undoSnapshot.value) throw new Error('No route modification to undo.')
+    const original = prepareRouteUndo(route.value, undoSnapshot.value)
+    transactionBusy.value = true
+    try { await commit(undoSnapshot.value.after, original, () => {
+      route.value = original
+      undoSnapshot.value = null
+    }); error.value = ''; notice.value = 'Original route restored and saved.' }
+    finally { transactionBusy.value = false }
+  }
   function setNotice(message: string) {
     notice.value = message
   }
   return {
     route,
+    canUndoModification,
+    configureTransaction,
+    transactionBusy,
+    applyRouteModification,
+    undoRouteModification,
     notice,
     error,
     line,

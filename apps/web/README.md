@@ -67,3 +67,12 @@ Proximity conflicts offer Cancel, Edit Location and Replace Existing Checkpoint.
 The checkpoint refinement passed all 25 user-reported acceptance tests on December 3, 2026, including both hosted local modes. The broader regression checklist above is guidance for future changes, not a claim that every import or integration scenario was retested in that revision. Public Render access, map rendering and duration formatting were reported working before the multi-user update. Connected identity, guest/account restoration and independent accounts passed user-reported production acceptance on December 7, 2026. Hosted Overpass and optional rerouting are not independently confirmed.
 
 The profile avatar uses display-name initials. The Copy Guest Routes action opens an application-themed confirmation modal; cancelling does not copy routes.
+
+## v1.1.0 enhancements
+
+- ERP-ENH-007: Select the application branding to open About; the footer displays the version. About provides build date, revision, operating mode and project links; close with the close button or Escape.
+- ERP-ENH-008: Miles use feet for elevation; kilometers use meters. Elevation statistics and interactive profile labels update immediately without changing canonical meter data or route geometry. Gradient remains a percentage.
+- ERP-ENH-009: Ride with GPS supports 10, 25, 50 or 100 routes per page (default 25), saved preference, search and Source/Visibility filters. Changing filters or page size resets pagination. Refresh retrieves a fresh library; eligible requests reuse bounded snapshots.
+- ERP-PERF-001: Separate framework and mapping bundles and defer Help and About loading.
+
+[Stable release v1.1.0](https://github.com/georgedias/route_planner/releases/tag/v1.1.0)

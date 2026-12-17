@@ -19,6 +19,8 @@ A Vue 3 and TypeScript application for planning endurance cycling routes, checkp
 - Collapsible elevation profile with gain, loss, minimum and maximum statistics.
 - Categorized, searchable in-application Help with keyword synonyms and highlighted matches.
 
+- Optional privacy-oriented web traffic and performance analytics for configured production deployments.
+
 For detailed workflows, search **? Help** in the application.
 
 ## Repository structure
@@ -138,6 +140,8 @@ Create and manage checkpoints, segment speeds and stop durations. See **? Help**
 |---|---|---|
 | `VITE_APP_MODE` | Frontend `.env.*` | Local or hosted mode |
 | `VITE_API_BASE_URL` | Frontend `.env.*` | API base URL |
+| `VITE_WEB_ANALYTICS_ENABLED` | Frontend build | Optional analytics; disabled by default |
+| `VITE_CLOUDFLARE_ANALYTICS_TOKEN` | Frontend build | Public Cloudflare site token |
 | `PORT` | API environment | Listening port |
 | `WEB_ORIGIN` | API environment | Allowed frontend origins |
 | `DATABASE_URL` | API environment | Optional PostgreSQL connection |
@@ -145,6 +149,8 @@ Create and manage checkpoints, segment speeds and stop durations. See **? Help**
 | `ORS_ROUTING_ENABLED` | API environment | Enable production cycling routing |
 | `ORS_API_KEY` / `HEIGIT_API_KEY` | API environment | Server-side routing credential |
 | `ORS_BASE_URL` | API environment | Official routing base URL (default `https://api.heigit.org/openrouteservice`) |
+
+For the Render Docker deployment, set the two analytics variables in the service environment and rebuild the image to enable analytics. Do not use an ORS credential as the analytics token. See application Help for privacy details.
 
 Vite values are embedded at build time; rebuild when changing production values. Use `.env.development.local` for default development and `.env.hosted.local` for hosted development. Never put API secrets in `VITE_*` variables or commit private environment files.
 

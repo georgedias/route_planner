@@ -1,3 +1,4 @@
+import { initializeWebAnalytics } from './services/webAnalytics'
 import { resolveWorkspace, type WorkspaceAccount } from './services/workspace'
 import { createApp, watch } from 'vue'
 import { createPinia } from 'pinia'
@@ -38,5 +39,10 @@ async function bootstrapApplication() {
     if (document.visibilityState === 'hidden') void autosave.flush()
   })
   app.mount('#app')
+  initializeWebAnalytics({
+    production: import.meta.env.PROD,
+    enabled: import.meta.env.VITE_WEB_ANALYTICS_ENABLED,
+    token: import.meta.env.VITE_CLOUDFLARE_ANALYTICS_TOKEN,
+  }, document)
 }
 void bootstrapApplication()

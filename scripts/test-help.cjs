@@ -3,7 +3,7 @@ const {loadTs}=require('./rwgps-ts-loader.cjs');
 const {helpTopics}=loadTs(path.resolve(__dirname,'../apps/web/src/help/helpTopics.ts'));
 const {searchHelp,highlightHelp}=loadTs(path.resolve(__dirname,'../apps/web/src/help/helpSearch.ts'));
 const search=q=>searchHelp(helpTopics,q);
-test('all original help topics and unique identifiers retained',()=>{assert.equal(helpTopics.length,17);assert.equal(new Set(helpTopics.map(t=>t.id)).size,17);for(const id of ['about','getting-started','route-planning','checkpoints','speed-timing','files','rwgps','discovery','printing','settings','availability'])assert.ok(helpTopics.some(t=>t.id==='help-'+id))});
+test('all original help topics and unique identifiers retained',()=>{assert.equal(helpTopics.length,18);assert.equal(new Set(helpTopics.map(t=>t.id)).size,18);for(const id of ['about','getting-started','route-planning','checkpoints','speed-timing','files','rwgps','discovery','printing','settings','availability'])assert.ok(helpTopics.some(t=>t.id==='help-'+id))});
 test('empty and whitespace queries browse original order',()=>{assert.deepEqual(search(''),helpTopics);assert.deepEqual(search('  '),helpTopics)});
 test('case insensitive partial title search',()=>assert.equal(search('UNDO')[0].id,'help-undo'));
 test('synonym search',()=>assert.equal(search('rollback')[0].id,'help-undo'));

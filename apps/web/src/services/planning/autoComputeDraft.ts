@@ -1,3 +1,8 @@
+/**
+ * Auto-compute draft for route planning.
+ * Provides helpers for device start zone, ride clock formatting, terrain effects,
+ * and step pacing adjustments.
+ */
 import type { RoutePlan, RoutePlanningConfigV1, Bounds, Strategy, NightConstraint, TerrainConfig, RestOverride, PreferenceOverride } from '../../types/route'
 import { capturePlanningSnapshot, toKilometres, minutesToSeconds } from './routeSnapshot.ts'
 import { assertPlanningConfig, validLocalTime } from './constraintValidation.ts'

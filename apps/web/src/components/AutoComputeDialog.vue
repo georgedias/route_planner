@@ -1,3 +1,7 @@
+/**
+ * Auto-compute dialog for route planning.
+ * Provides UI for adjusting draft settings, including terrain, pacing, and start zone.
+ */
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { RoutePlan, LocalWindow, StartClock } from '../types/route'

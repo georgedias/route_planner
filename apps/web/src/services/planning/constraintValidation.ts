@@ -1,3 +1,8 @@
+/**
+ * Runtime validation for route planning configurations.
+ * Enforces bounds and override constraints, local checkpoint clocks, nighttime
+ * and terrain settings, and POI link structure used by planning workflows.
+ */
 import { validPinnedZone } from './pinnedZoneData.ts'
 import type { Bounds, PartialBounds, PreferenceOverride, RestOverride, RoutePlanningConfigV1, StartClock } from '../../types/route'
 

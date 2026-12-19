@@ -1,7 +1,16 @@
+/**
+ * Simulates one immutable pacing/rest candidate along ordered route occurrences.
+ * Moving time = distance / speed × 3600; elapsed = moving + rest + waiting.
+ * UTC timestamps are rounded once from cumulative elapsed seconds; caps and
+ * checkpoint windows are evaluated in traversal order. Never optimizes or Applies.
+ */
+import { evaluateCheckpointWindow } from './checkpointWindow.ts'
 import { evaluateMovingLeg, movingPreference, MovingBudget, MOVING_ALGORITHM_VERSION, type MovingOptions, type MovingSubleg } from './movingTraversal.ts'
 import { nonnegative, positive, record } from './constraintValidation.ts'
 import { addElapsedSeconds } from './geographicTime.ts'
 import { freezeSchedule, isNormalizedScheduleInput, SCHEDULE_FOUNDATION_VERSION, SCHEDULE_HORIZON_SEC, type ScheduleInput, type PendingConstraint, type ScheduleDiagnostic } from './scheduleInput.ts'
+
+export const COMPLETE_SCHEDULE_VERSION='schedule-complete-v3'
 
 export type ScheduleCandidate=Readonly<{
   nominalSpeedsKmh:Readonly<Record<string,number>>
@@ -52,18 +61,24 @@ class Sum {
 }
 export function evaluateSchedule(input:ScheduleInput,candidate:ScheduleCandidate,
   options:Readonly<{signal?:AbortSignal}>={}):FoundationOutcome {
-  return evaluate(input,candidate,options,false)
+  return evaluate(input,candidate,options,'nominal')
 }
 /** Builds a candidate from terrain-adjusted soft preferences without modifying locks. */
 export function createTerrainPreferredCandidate(input:ScheduleInput,options:MovingOptions={}):ScheduleCandidate {
   const original=createPreferredCandidate(input),budget=new MovingBudget(options)
   return freezeSchedule({...original,nominalSpeedsKmh:Object.fromEntries(input.snapshot.legs.map(l=>[l.id,movingPreference(input,l,budget)]))})
 }
-/** Moving constraints evaluated; checkpoint windows remain pending. No Apply. */
+/** Moving-only diagnostic evaluator retained for comparison; windows remain pending. */
 export function evaluateConstrainedSchedule(input:ScheduleInput,candidate:ScheduleCandidate,options:MovingOptions={}):FoundationOutcome {
-  return evaluate(input,candidate,options,true)
+  return evaluate(input,candidate,options,'moving')
 }
-function evaluate(input:ScheduleInput,candidate:ScheduleCandidate,options:MovingOptions,constrained:boolean):FoundationOutcome {
+/** Full candidate evaluation: moving constraints and all normalized intermediate
+ * checkpoint windows. A valid candidate is not an optimization or Apply decision. */
+export function evaluateCompleteSchedule(input:ScheduleInput,candidate:ScheduleCandidate,options:MovingOptions={}):FoundationOutcome {
+  return evaluate(input,candidate,options,'complete')
+}
+function evaluate(input:ScheduleInput,candidate:ScheduleCandidate,options:MovingOptions,mode:'nominal'|'moving'|'complete'):FoundationOutcome {
+  const constrained=mode!=='nominal',complete=mode==='complete'
   const fail=(status:'violated'|'unresolved'|'cancelled',code:string,message:string,ids:Pick<ScheduleDiagnostic,'checkpointId'|'legId'>={}):FoundationOutcome=>
     freezeSchedule({status,applicable:false,diagnostics:[{code,message,...ids}]})
   const cancelled=()=>fail('cancelled','cancelled','Schedule evaluation cancelled')
@@ -78,7 +93,7 @@ function evaluate(input:ScheduleInput,candidate:ScheduleCandidate,options:Moving
   try{if(constrained)budget=new MovingBudget(options)}catch(e){return fail('unresolved','moving-budget',String(e))}
   const dayKm=new Sum(),nightKm=new Sum(),unknownKm=new Sum(),daySec=new Sum(),nightSec=new Sum(),unknownSec=new Sum()
   const warnings:ScheduleDiagnostic[]=[]
-  const moving=new Sum(),rest=new Sum(),elapsed=new Sum()
+  const moving=new Sum(),rest=new Sum(),waiting=new Sum(),elapsed=new Sum()
   const legs:FoundationLeg[]=[],checkpoints:FoundationCheckpoint[]=[]
   let finishArrivalMs=input.startMs
   const stamp=()=>elapsed.value>SCHEDULE_HORIZON_SEC?null:addElapsedSeconds(input.startMs,elapsed.value)
@@ -113,10 +128,22 @@ function evaluate(input:ScheduleInput,candidate:ScheduleCandidate,options:Moving
       return fail('unresolved','moving-reconciliation','Moving timeline did not reconcile to leg timestamps',{legId:l.id})
     if(l.lengthKm>0&&arrivalMs<=beginsMs)return fail('unresolved','time-resolution','Positive-distance leg is below timestamp resolution',{legId:l.id})
     rest.add(dwell);elapsed.add(dwell)
-    const departureMs=stamp()
-    if(departureMs===null)return fail('unresolved','horizon','Schedule exceeds supported horizon or clock range',{checkpointId:c.id})
+    const restEndMs=stamp()
+    if(restEndMs===null)return fail('unresolved','horizon','Schedule exceeds supported horizon or clock range',{checkpointId:c.id})
+    let waitSec=0,departureMs=restEndMs
+    if(complete){
+      try{budget!.spend()}catch(e){return options.signal?.aborted?cancelled():fail('unresolved','checkpoint-budget',String(e),{checkpointId:c.id})}
+      const result=evaluateCheckpointWindow(input.windows[i],c.restEligible,input.startMs,arrivalMs,restEndMs,elapsed.value)
+      if(result.status!=='evaluated')return fail(result.status,result.code,result.message,{checkpointId:c.id})
+      waitSec=result.waitSec
+      if(waitSec>0){waiting.add(waitSec);elapsed.add(waitSec)}
+      const actual=stamp()
+      if(actual===null)return fail('unresolved','horizon','Checkpoint waiting exceeds supported horizon or clock range',{checkpointId:c.id})
+      if(actual!==result.departureMs)return fail('unresolved','waiting-reconciliation','Checkpoint departure did not reconcile after waiting',{checkpointId:c.id})
+      departureMs=actual
+    }
     legs.push({legId:l.id,occurrenceKey:l.occurrenceKey,fromCheckpointId:l.fromCheckpointId,toCheckpointId:c.id,lengthKm:l.lengthKm,nominalKmh:speed,effectiveKmh:l.lengthKm===0?null:constrained?l.lengthKm/seconds*3600:speed,movingSec:seconds,beginsMs,endsMs:arrivalMs,locked:l.fixedKmh!==undefined,...(sublegs?{sublegs}:{})})
-    checkpoints.push({checkpointId:c.id,occurrenceKey:c.occurrenceKey,arrivalMs,departureMs,restSec:dwell,waitSec:0,restLocked:c.fixedRestSec!==undefined})
+    checkpoints.push({checkpointId:c.id,occurrenceKey:c.occurrenceKey,arrivalMs,departureMs,restSec:dwell,waitSec,restLocked:c.fixedRestSec!==undefined})
     if(c.type==='finish')finishArrivalMs=arrivalMs
   }
   if(options.signal?.aborted)return cancelled()
@@ -125,17 +152,20 @@ function evaluate(input:ScheduleInput,candidate:ScheduleCandidate,options:Moving
   if(constrained&&(Math.abs(dayKm.value+nightKm.value+unknownKm.value-s.geometry.lengthKm)>Math.max(1e-8,s.geometry.lengthKm*1e-10)||
     Math.abs(daySec.value+nightSec.value+unknownSec.value-moving.value)>Math.max(1e-8,moving.value*1e-10)))
     return fail('unresolved','moving-reconciliation','Moving distance or duration does not reconcile')
+  const stoppedSec=rest.value+waiting.value
+  if(!Number.isFinite(stoppedSec)||Math.abs(moving.value+stoppedSec-elapsed.value)>.001)
+    return fail('unresolved','elapsed-reconciliation','Moving, rest and waiting duration do not reconcile')
   const schedule:FoundationSchedule={
-    algorithmVersion:constrained?MOVING_ALGORITHM_VERSION:SCHEDULE_FOUNDATION_VERSION,inputRevision:s.inputRevision,actualDistanceKm:s.geometry.lengthKm,
+    algorithmVersion:complete?COMPLETE_SCHEDULE_VERSION:constrained?MOVING_ALGORITHM_VERSION:SCHEDULE_FOUNDATION_VERSION,inputRevision:s.inputRevision,actualDistanceKm:s.geometry.lengthKm,
     targetDistanceKm:s.targetDistanceKm,startMs:input.startMs,finishArrivalMs,completionMs,
-    movingSec:moving.value,restSec:rest.value,waitSec:0,stoppedSec:rest.value,elapsedSec:elapsed.value,
+    movingSec:moving.value,restSec:rest.value,waitSec:waiting.value,stoppedSec,elapsedSec:elapsed.value,
     absoluteTargetMs:input.absoluteTargetMs,desiredFinishMs:input.desiredFinishMs,remainingSec,bufferShortfallSec,targetOverrunSec,
     targetMet:remainingSec>=0,desiredBufferMet:remainingSec>=s.config.desiredBufferSec,
     daylight:constrained?{dayKm:dayKm.value,nightKm:nightKm.value,unknownKm:unknownKm.value,dayMovingSec:daySec.value,nightMovingSec:nightSec.value,unknownMovingSec:unknownSec.value}:{dayKm:0,nightKm:0,unknownKm:s.geometry.lengthKm,dayMovingSec:0,nightMovingSec:0,unknownMovingSec:moving.value},legs,checkpoints
   }
   const diagnostics:ScheduleDiagnostic[]=[...warnings]
-  const pendingConstraints=constrained?input.pendingConstraints.filter(x=>x==='checkpoint-windows'):input.pendingConstraints
-  const label=constrained?'Moving-constrained':'Nominal'
+  const pendingConstraints=complete?[]:constrained?input.pendingConstraints.filter(x=>x==='checkpoint-windows'):input.pendingConstraints
+  const label=complete?'Complete candidate':constrained?'Moving-constrained':'Nominal'
   if(pendingConstraints.length)diagnostics.push({code:'pending-constraints',message:label+' schedule only; unevaluated constraints: '+pendingConstraints.join(', ')})
   if(!schedule.targetMet)diagnostics.push({code:'target-overrun',message:label+' completion exceeds the absolute ride time limit'})
   else if(!schedule.desiredBufferMet)diagnostics.push({code:'buffer-shortfall',message:label+' completion meets target but not desired buffer'})

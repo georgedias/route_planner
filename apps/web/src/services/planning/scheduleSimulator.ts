@@ -1,3 +1,4 @@
+import { evaluateMovingLeg, movingPreference, MovingBudget, MOVING_ALGORITHM_VERSION, type MovingOptions, type MovingSubleg } from './movingTraversal.ts'
 import { nonnegative, positive, record } from './constraintValidation.ts'
 import { addElapsedSeconds } from './geographicTime.ts'
 import { freezeSchedule, isNormalizedScheduleInput, SCHEDULE_FOUNDATION_VERSION, SCHEDULE_HORIZON_SEC, type ScheduleInput, type PendingConstraint, type ScheduleDiagnostic } from './scheduleInput.ts'
@@ -9,7 +10,7 @@ export type ScheduleCandidate=Readonly<{
 export type FoundationLeg=Readonly<{
   legId:string;occurrenceKey:string;fromCheckpointId:string|null;toCheckpointId:string
   lengthKm:number;nominalKmh:number;effectiveKmh:number|null;movingSec:number
-  beginsMs:number;endsMs:number;locked:boolean
+  beginsMs:number;endsMs:number;locked:boolean;sublegs?:readonly MovingSubleg[]
 }>
 export type FoundationCheckpoint=Readonly<{
   checkpointId:string;occurrenceKey:string;arrivalMs:number;departureMs:number
@@ -20,8 +21,8 @@ export type FoundationSchedule=Readonly<{
   startMs:number;finishArrivalMs:number;completionMs:number;movingSec:number;restSec:number;waitSec:number
   stoppedSec:number;elapsedSec:number;absoluteTargetMs:number;desiredFinishMs:number
   remainingSec:number;bufferShortfallSec:number;targetOverrunSec:number;targetMet:boolean;desiredBufferMet:boolean
-  // No solar classification in this increment. Unknown is explicit, not day.
-  daylight:Readonly<{dayKm:0;nightKm:0;unknownKm:number;dayMovingSec:0;nightMovingSec:0;unknownMovingSec:number}>
+  // Unknown is explicit, not day.
+  daylight:Readonly<{dayKm:number;nightKm:number;unknownKm:number;dayMovingSec:number;nightMovingSec:number;unknownMovingSec:number}>
   legs:readonly FoundationLeg[];checkpoints:readonly FoundationCheckpoint[]
 }>
 export type FoundationOutcome=
@@ -46,10 +47,23 @@ function exactKeys(map:unknown,ids:readonly string[]):map is Record<string,unkno
 class Sum {
   value=0
   private correction=0
+  preview(x:number){return this.value+(x-this.correction)}
   add(x:number){const y=x-this.correction,t=this.value+y;this.correction=(t-this.value)-y;this.value=t}
 }
 export function evaluateSchedule(input:ScheduleInput,candidate:ScheduleCandidate,
   options:Readonly<{signal?:AbortSignal}>={}):FoundationOutcome {
+  return evaluate(input,candidate,options,false)
+}
+/** Builds a candidate from terrain-adjusted soft preferences without modifying locks. */
+export function createTerrainPreferredCandidate(input:ScheduleInput,options:MovingOptions={}):ScheduleCandidate {
+  const original=createPreferredCandidate(input),budget=new MovingBudget(options)
+  return freezeSchedule({...original,nominalSpeedsKmh:Object.fromEntries(input.snapshot.legs.map(l=>[l.id,movingPreference(input,l,budget)]))})
+}
+/** Moving constraints evaluated; checkpoint windows remain pending. No Apply. */
+export function evaluateConstrainedSchedule(input:ScheduleInput,candidate:ScheduleCandidate,options:MovingOptions={}):FoundationOutcome {
+  return evaluate(input,candidate,options,true)
+}
+function evaluate(input:ScheduleInput,candidate:ScheduleCandidate,options:MovingOptions,constrained:boolean):FoundationOutcome {
   const fail=(status:'violated'|'unresolved'|'cancelled',code:string,message:string,ids:Pick<ScheduleDiagnostic,'checkpointId'|'legId'>={}):FoundationOutcome=>
     freezeSchedule({status,applicable:false,diagnostics:[{code,message,...ids}]})
   const cancelled=()=>fail('cancelled','cancelled','Schedule evaluation cancelled')
@@ -60,6 +74,10 @@ export function evaluateSchedule(input:ScheduleInput,candidate:ScheduleCandidate
     !exactKeys(candidate.nominalSpeedsKmh,s.legs.map(l=>l.id))||
     !exactKeys(candidate.restDurationsSec,s.checkpoints.map(c=>c.id)))
     return fail('unresolved','candidate-identity','Candidate must contain exactly one value for every captured leg and checkpoint')
+  let budget:MovingBudget|undefined
+  try{if(constrained)budget=new MovingBudget(options)}catch(e){return fail('unresolved','moving-budget',String(e))}
+  const dayKm=new Sum(),nightKm=new Sum(),unknownKm=new Sum(),daySec=new Sum(),nightSec=new Sum(),unknownSec=new Sum()
+  const warnings:ScheduleDiagnostic[]=[]
   const moving=new Sum(),rest=new Sum(),elapsed=new Sum()
   const legs:FoundationLeg[]=[],checkpoints:FoundationCheckpoint[]=[]
   let finishArrivalMs=input.startMs
@@ -72,33 +90,54 @@ export function evaluateSchedule(input:ScheduleInput,candidate:ScheduleCandidate
     if(l.lengthKm>0&&l.speedBoundsKmh&&(speed<l.speedBoundsKmh.min||speed>l.speedBoundsKmh.max))return fail('violated','speed-bound','Candidate violates nominal speed bounds',{legId:l.id})
     if(c.fixedRestSec!==undefined&&dwell!==c.fixedRestSec)return fail('violated','fixed-rest','Candidate changes a fixed rest duration',{checkpointId:c.id})
     if(c.restBoundsSec&&(dwell<c.restBoundsSec.min||dwell>c.restBoundsSec.max))return fail('violated','rest-bound','Candidate violates rest bounds',{checkpointId:c.id})
-    const beginsMs=stamp(),seconds=l.lengthKm===0?0:l.lengthKm/speed*3600
+    const beginsMs=stamp()
+    let seconds=l.lengthKm===0?0:l.lengthKm/speed*3600
+    let sublegs:readonly MovingSubleg[]|undefined
+    if(budget){
+      const result=evaluateMovingLeg(input,l,speed,seconds=>{const total=seconds===0?elapsed.value:elapsed.preview(seconds);return total>SCHEDULE_HORIZON_SEC?null:addElapsedSeconds(input.startMs,total)},options,budget)
+      if(result.status!=='evaluated')return fail(result.status,result.code,result.message,{legId:l.id})
+      seconds=result.movingSec;sublegs=result.sublegs
+      for(const w of result.warnings)warnings.push({code:'terrain-warning',message:w,legId:l.id})
+      for(const x of sublegs){
+        const d=x.toKm-x.fromKm
+        if(x.daylight==='day'){dayKm.add(d);daySec.add(x.movingSec)}
+        else if(x.daylight==='night'){nightKm.add(d);nightSec.add(x.movingSec)}
+        else{unknownKm.add(d);unknownSec.add(x.movingSec)}
+      }
+    }
     if(!nonnegative(seconds))return fail('unresolved','duration-overflow','Moving duration cannot be represented',{legId:l.id})
     moving.add(seconds);elapsed.add(seconds)
     const arrivalMs=stamp()
     if(beginsMs===null||arrivalMs===null)return fail('unresolved','horizon','Schedule exceeds supported horizon or clock range',{legId:l.id})
+    if(sublegs?.length&&(sublegs[0].beginsMs!==beginsMs||sublegs.at(-1)!.endsMs!==arrivalMs))
+      return fail('unresolved','moving-reconciliation','Moving timeline did not reconcile to leg timestamps',{legId:l.id})
     if(l.lengthKm>0&&arrivalMs<=beginsMs)return fail('unresolved','time-resolution','Positive-distance leg is below timestamp resolution',{legId:l.id})
     rest.add(dwell);elapsed.add(dwell)
     const departureMs=stamp()
     if(departureMs===null)return fail('unresolved','horizon','Schedule exceeds supported horizon or clock range',{checkpointId:c.id})
-    legs.push({legId:l.id,occurrenceKey:l.occurrenceKey,fromCheckpointId:l.fromCheckpointId,toCheckpointId:c.id,lengthKm:l.lengthKm,nominalKmh:speed,effectiveKmh:l.lengthKm===0?null:speed,movingSec:seconds,beginsMs,endsMs:arrivalMs,locked:l.fixedKmh!==undefined})
+    legs.push({legId:l.id,occurrenceKey:l.occurrenceKey,fromCheckpointId:l.fromCheckpointId,toCheckpointId:c.id,lengthKm:l.lengthKm,nominalKmh:speed,effectiveKmh:l.lengthKm===0?null:constrained?l.lengthKm/seconds*3600:speed,movingSec:seconds,beginsMs,endsMs:arrivalMs,locked:l.fixedKmh!==undefined,...(sublegs?{sublegs}:{})})
     checkpoints.push({checkpointId:c.id,occurrenceKey:c.occurrenceKey,arrivalMs,departureMs,restSec:dwell,waitSec:0,restLocked:c.fixedRestSec!==undefined})
     if(c.type==='finish')finishArrivalMs=arrivalMs
   }
   if(options.signal?.aborted)return cancelled()
   const completionMs=checkpoints.at(-1)!.departureMs,remainingSec=s.targetDurationSec-elapsed.value
   const targetOverrunSec=Math.max(0,-remainingSec),bufferShortfallSec=Math.max(0,s.config.desiredBufferSec-remainingSec)
+  if(constrained&&(Math.abs(dayKm.value+nightKm.value+unknownKm.value-s.geometry.lengthKm)>Math.max(1e-8,s.geometry.lengthKm*1e-10)||
+    Math.abs(daySec.value+nightSec.value+unknownSec.value-moving.value)>Math.max(1e-8,moving.value*1e-10)))
+    return fail('unresolved','moving-reconciliation','Moving distance or duration does not reconcile')
   const schedule:FoundationSchedule={
-    algorithmVersion:SCHEDULE_FOUNDATION_VERSION,inputRevision:s.inputRevision,actualDistanceKm:s.geometry.lengthKm,
+    algorithmVersion:constrained?MOVING_ALGORITHM_VERSION:SCHEDULE_FOUNDATION_VERSION,inputRevision:s.inputRevision,actualDistanceKm:s.geometry.lengthKm,
     targetDistanceKm:s.targetDistanceKm,startMs:input.startMs,finishArrivalMs,completionMs,
     movingSec:moving.value,restSec:rest.value,waitSec:0,stoppedSec:rest.value,elapsedSec:elapsed.value,
     absoluteTargetMs:input.absoluteTargetMs,desiredFinishMs:input.desiredFinishMs,remainingSec,bufferShortfallSec,targetOverrunSec,
     targetMet:remainingSec>=0,desiredBufferMet:remainingSec>=s.config.desiredBufferSec,
-    daylight:{dayKm:0,nightKm:0,unknownKm:s.geometry.lengthKm,dayMovingSec:0,nightMovingSec:0,unknownMovingSec:moving.value},legs,checkpoints
+    daylight:constrained?{dayKm:dayKm.value,nightKm:nightKm.value,unknownKm:unknownKm.value,dayMovingSec:daySec.value,nightMovingSec:nightSec.value,unknownMovingSec:unknownSec.value}:{dayKm:0,nightKm:0,unknownKm:s.geometry.lengthKm,dayMovingSec:0,nightMovingSec:0,unknownMovingSec:moving.value},legs,checkpoints
   }
-  const diagnostics:ScheduleDiagnostic[]=[]
-  if(input.pendingConstraints.length)diagnostics.push({code:'pending-constraints',message:'Nominal schedule only; unevaluated constraints: '+input.pendingConstraints.join(', ')})
-  if(!schedule.targetMet)diagnostics.push({code:'target-overrun',message:'Nominal completion exceeds the absolute ride time limit'})
-  else if(!schedule.desiredBufferMet)diagnostics.push({code:'buffer-shortfall',message:'Nominal completion meets target but not desired buffer'})
-  return freezeSchedule({status:'evaluated',applicable:false,pendingConstraints:input.pendingConstraints,schedule,diagnostics})
+  const diagnostics:ScheduleDiagnostic[]=[...warnings]
+  const pendingConstraints=constrained?input.pendingConstraints.filter(x=>x==='checkpoint-windows'):input.pendingConstraints
+  const label=constrained?'Moving-constrained':'Nominal'
+  if(pendingConstraints.length)diagnostics.push({code:'pending-constraints',message:label+' schedule only; unevaluated constraints: '+pendingConstraints.join(', ')})
+  if(!schedule.targetMet)diagnostics.push({code:'target-overrun',message:label+' completion exceeds the absolute ride time limit'})
+  else if(!schedule.desiredBufferMet)diagnostics.push({code:'buffer-shortfall',message:label+' completion meets target but not desired buffer'})
+  return freezeSchedule({status:'evaluated',applicable:false,pendingConstraints,schedule,diagnostics})
 }

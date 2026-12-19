@@ -1,0 +1,347 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { RoutePlan, LocalWindow, StartClock } from '../types/route'
+import { createAutoComputeDraft, draftPlanningConfig, validateAutoComputeDraft, displaySpeed, deviceStartZone, formatRideClock, stepPacingValue, terrainFactorEffect, terrainRatioPercent, terrainCoveragePresentation } from '../services/planning/autoComputeDraft'
+import { capturePlanningSnapshot } from '../services/planning/routeSnapshot'
+import { resolvePlanningStart } from '../services/planning/geographicTime'
+import { prepareRouteGeography, createGeographicAssetReader } from '../services/planning/geographicProvider'
+import { pinnedZoneNames } from '../services/planning/pinnedZoneData'
+
+const props=defineProps<{route:RoutePlan}>()
+const emit=defineEmits<{close:[]}>()
+const dialog=ref<HTMLDialogElement|null>(null)
+const terrainHelpOpen=ref(false)
+const terrainHelpButton=ref<HTMLButtonElement|null>(null)
+function closeTerrainHelp(){
+  terrainHelpOpen.value=false
+  terrainHelpButton.value?.focus()
+}
+function cancelDialog(){
+  if(terrainHelpOpen.value){closeTerrainHelp();return}
+  dialog.value?.close()
+}
+const initial=JSON.stringify(props.route)
+const route=JSON.parse(initial) as RoutePlan
+const unit=route.distanceUnit
+const speedUnit=unit==='mi'?'mph':'km/h'
+const localZone=deviceStartZone()
+const startClock=formatRideClock(route.startTime,route.clockFormat)
+const errorText=(e:unknown)=>e instanceof Error?e.message:'Unable to validate configuration.'
+const initialization=(()=>{try{return {draft:createAutoComputeDraft(route,localZone),snapshot:capturePlanningSnapshot({...route,planning:undefined},'auto-compute-draft'),error:''}}catch(e){return {draft:null,snapshot:null,error:errorText(e)}}})()
+const draft=ref(initialization.draft)
+const snapshot=initialization.snapshot
+const error=ref(initialization.error)
+const status=ref('')
+const busy=ref(false)
+const metrics=ref<ReturnType<typeof validateAutoComputeDraft>['terrain']|null>(null)
+const terrainRows=computed(()=>{
+  if(!metrics.value||!draft.value)return []
+  const config=draft.value.terrainEnabled?draft.value.terrain:{enabled:false as const}
+  return metrics.value.map(m=>({m,presentation:terrainCoveragePresentation(m,config)}))
+})
+const selected=ref(snapshot?.checkpoints[0]?.id??'')
+const checkpoint=computed(()=>snapshot?.checkpoints.find(c=>c.id===selected.value))
+const leg=computed(()=>snapshot?.legs.find(l=>l.toCheckpointId===selected.value))
+const zones=pinnedZoneNames()
+const stale=computed(()=>JSON.stringify(props.route)!==initial)
+const labels={min:'Minimum',preferred:'Preferred',max:'Maximum'} as const
+const fields=['min','preferred','max'] as const
+type PaceField=typeof fields[number]
+function paceValue(kind:'speed'|'rest'|'night',f:PaceField='max'){
+  const d=draft.value
+  return d?(kind==='night'?d.nightSpeed:d[kind][f]):''
+}
+function setPace(kind:'speed'|'rest'|'night',f:PaceField,value:string){
+  const d=draft.value
+  if(!d)return
+  if(kind==='night')d.nightSpeed=value
+  else d[kind][f]=value
+}
+function stepped(kind:'speed'|'rest'|'night',f:PaceField,direction:-1|1){
+  return stepPacingValue(paceValue(kind,f),kind==='rest'?1:0.5,direction,kind!=='rest')
+}
+function stepPace(kind:'speed'|'rest'|'night',f:PaceField,direction:-1|1){
+  setPace(kind,f,stepped(kind,f,direction))
+}
+function setStartZone(zone:string){
+  if(draft.value){draft.value.zone=zone;draft.value.fold=''}
+}
+const windowFields=[{key:'arrivalNotAfter',label:'Latest arrival'},{key:'departureNotBefore',label:'Earliest departure'},{key:'departureNotAfter',label:'Latest departure'}] as const
+const strategyText={balanced:'Adjust speed and rest to preserve preferences while targeting the desired buffer.','speed-only':'Adjust moving speed; retain existing rest durations.','rest-only':'Adjust rest duration; retain existing nominal moving speeds.','assess-only':'Assess the existing plan without changing speed or rest.'}
+const format=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:2})
+const distance=(km:number)=>format(unit==='mi'?km/1.609344:km)+' '+unit
+const duration=(s:number)=>Math.floor(s/3600)+'h '+format((s%3600)/60)+'m'
+const liveError=computed(()=>{if(!draft.value)return initialization.error;try{draftPlanningConfig(draft.value,route);return ''}catch(e){return errorText(e)}})
+function lockSpeed(checked:boolean){
+  if(!draft.value||!leg.value)return
+  const l=leg.value,old=draft.value.speedOverrides[l.id]
+  if(checked)draft.value.speedOverrides[l.id]={...old,occurrenceKey:l.occurrenceKey,lockedValue:l.originalKmh}
+  else if(old){const {lockedValue:_,...keep}=old;if(keep.bounds)draft.value.speedOverrides[l.id]=keep;else delete draft.value.speedOverrides[l.id]}
+}
+function editRest(patch:Partial<import('../types/route').RestOverride>){
+  if(!draft.value||!checkpoint.value||checkpoint.value.type==='finish')return
+  const c=checkpoint.value,old=draft.value.restOverrides[c.id]
+  const next={...old,occurrenceKey:old?.occurrenceKey??c.occurrenceKey,...patch}
+  if(next.bounds||next.lockedValue!==undefined||next.allocationWeight!==undefined||next.window&&Object.keys(next.window).length)draft.value.restOverrides[c.id]=next
+  else delete draft.value.restOverrides[c.id]
+}
+function lockRest(checked:boolean){if(checkpoint.value?.restEligible)editRest({lockedValue:checked?checkpoint.value.originalRestSec:undefined})}
+const restOverride=computed(()=>checkpoint.value&&draft.value?.restOverrides[checkpoint.value.id])
+const speedOverride=computed(()=>leg.value&&draft.value?.speedOverrides[leg.value.id])
+function editWindow(key:keyof LocalWindow,field:keyof StartClock,value:string){
+  const existing=restOverride.value?.window??{}
+  const clock=existing[key]??{localDate:route.startDate,localTime:route.startTime,zoneId:draft.value?.zone??''}
+  editRest({window:{...existing,[key]:{...clock,[field]:value||undefined}}})
+}
+function toggleWindow(key:keyof LocalWindow,checked:boolean){
+  const window={...restOverride.value?.window}
+  if(checked)window[key]={localDate:route.startDate,localTime:route.startTime,zoneId:draft.value?.zone??''}
+  else delete window[key]
+  editRest({window})
+}
+let controller:AbortController|undefined
+function invalidate(){controller?.abort();controller=undefined;busy.value=false;status.value='';metrics.value=null;error.value=''}
+watch(draft,invalidate,{deep:true,flush:'sync'})
+watch(stale,invalidate,{flush:'sync'})
+async function validate(){
+  if(!draft.value||stale.value||liveError.value)return
+  invalidate()
+  const current=new AbortController();controller=current;busy.value=true
+  try {
+    const result=validateAutoComputeDraft(route,draft.value);metrics.value=result.terrain
+    let checks=[...result.errors]
+    let provider
+    if(!result.snapshot.start.zoneId){
+      try{
+        provider=await prepareRouteGeography([result.snapshot.geometry.points[0]],createGeographicAssetReader(new URL(import.meta.env.BASE_URL+'planning-geography/',location.origin)),current.signal)
+      }catch(e){checks.push('Geographic start zone unavailable. Select an explicit start time zone. '+errorText(e))}
+    }
+    if(current.signal.aborted)return
+    const start=resolvePlanningStart(result.snapshot,undefined,provider)
+    if(start.status==='zone-unresolved')checks.push(start.zone.status==='resolved'?'Start zone could not be resolved.':start.zone.reason)
+    else if(start.clock.status!=='resolved')checks.push(start.clock.reason)
+    else status.value='Ride start: '+route.startDate+' '+startClock+' · '+start.clock.zoneId+' ('+start.zoneSource+')'
+    if(checks.length)error.value=checks.join('\n')
+    else status.value='Configuration validated. '+status.value+' No pacing calculation has been performed.'
+  }catch(e){if(!current.signal.aborted)error.value=errorText(e)}
+  finally{if(controller===current){controller=undefined;busy.value=false}}
+}
+onMounted(()=>dialog.value?.showModal())
+onBeforeUnmount(()=>controller?.abort())
+</script>
+
+<template>
+  <dialog ref="dialog" class="panel checkpoint-modal auto-compute-dialog" aria-labelledby="auto-compute-title" @close="emit('close')" @cancel.prevent="cancelDialog()">
+    <header class="modal-heading"><div><h2 id="auto-compute-title">Auto Compute</h2><p>{{ route.name }} · Configure rider pacing constraints</p></div><button class="modal-close" type="button" aria-label="Close Auto Compute" @click="dialog?.close()">×</button></header>
+    <template v-if="draft && snapshot">
+      <div class="ac-summary">
+        <div><small>Actual route distance</small><strong>{{ distance(snapshot.geometry.lengthKm) }}</strong><span>Full GPS track, start to finish. Used by Auto Compute.</span></div>
+        <div><small>Configured target distance</small><strong>{{ distance(snapshot.targetDistanceKm) }}</strong><span>Distance set in Route configuration. Normally matches the current track, including applied detours.</span></div>
+        <div><small>Ride time limit</small><strong>{{ duration(snapshot.targetDurationSec) }}</strong><span>Total time allowed, including stops.</span></div>
+      </div>
+      <div v-if="snapshot.distanceMismatch" class="ac-warning ac-distance-warning">
+        <strong>Target distance does not match the loaded route.</strong>
+        <p>The full {{ distance(snapshot.geometry.lengthKm) }} GPS track will be used, not the {{ distance(snapshot.targetDistanceKm) }} configured target. Auto Compute cannot shorten or extend the track. Use Modify Route to add actual detours (for example, to a gas station). To align the target with the current track, synchronize it in Route configuration.</p>
+        <label class="ac-check"><input type="checkbox" v-model="draft.acknowledgeMismatch"> Acknowledge and use the full route without changing the configured target.</label>
+      </div>
+      <section><h3>Computation strategy</h3>
+        <label>Strategy<select v-model="draft.strategy"><option value="balanced">Balanced speed and rest</option><option value="speed-only">Speed only</option><option value="rest-only">Rest only</option><option value="assess-only">Assess existing plan</option></select></label>
+        <p class="ac-note">{{ strategyText[draft.strategy] }}</p>
+        <label>Desired finish buffer (minutes)<input v-model="draft.buffer" inputmode="decimal"></label>
+      </section>
+      <section><h3>Rider pacing constraints</h3>
+        <div v-for="kind in (['speed','rest'] as const)" :key="kind" class="ac-grid three">
+          <div v-for="f in fields" :key="f" class="ac-spin-field">
+            <label :for="'ac-'+kind+'-'+f">{{ labels[f] }} {{ kind==='speed'?'moving speed ('+speedUnit+')':'rest (min)' }}</label>
+            <div class="ac-stepper">
+              <button type="button" :aria-label="'Decrease '+labels[f]+' '+kind" :disabled="stepped(kind,f,-1)===paceValue(kind,f)" @click="stepPace(kind,f,-1)">−</button>
+              <input :id="'ac-'+kind+'-'+f" type="text" inputmode="decimal" role="spinbutton" :aria-valuenow="paceValue(kind,f).trim()&&Number.isFinite(Number(paceValue(kind,f)))?Number(paceValue(kind,f)):undefined" :aria-valuemin="0" :value="paceValue(kind,f)" @input="setPace(kind,f,($event.target as HTMLInputElement).value)" @keydown.up.prevent="stepPace(kind,f,1)" @keydown.down.prevent="stepPace(kind,f,-1)">
+              <button type="button" :aria-label="'Increase '+labels[f]+' '+kind" :disabled="stepped(kind,f,1)===paceValue(kind,f)" @click="stepPace(kind,f,1)">+</button>
+            </div>
+          </div>
+        </div>
+        <p class="ac-note">Rest allocation: {{ draft.restAllocation==='preferred'?'proportional to preferred durations':'existing explicit weights' }}. Split and Finish dwell are fixed. Speed/rest constraints apply to the selected strategy.</p>
+      </section>
+      <section><h3>Nighttime pacing</h3>
+        <p class="ac-note">Ride start: <strong>{{ route.startDate }} {{ startClock }}</strong> (from Route configuration)</p>
+        <div class="ac-grid"><label>Start time zone<input v-model="draft.zone" list="ac-zones" placeholder="Automatic route-start lookup" @input="draft.fold=''"></label><label>DST ambiguity resolution<select v-model="draft.fold" :disabled="!draft.zone"><option value="">Require explicit choice if ambiguous</option><option value="earlier">Earlier occurrence</option><option value="later">Later occurrence</option></select></label></div>
+        <div class="ac-zone-actions">
+          <button type="button" class="secondary-btn" :disabled="!localZone || draft.zone===localZone" @click="setStartZone(localZone)">Use device time zone</button>
+          <button type="button" class="secondary-btn" :disabled="!draft.zone" @click="setStartZone('')">Use route start location</button>
+        </div>
+        <p class="ac-note">The default is your device's time zone. If your ride starts elsewhere, select its time zone or use the route start location. No device location permission is needed.</p>
+        <datalist id="ac-zones"><option v-for="z in zones" :key="z" :value="z"/></datalist>
+        <div class="ac-grid"><label>Nighttime definition<select v-model="draft.nightMode"><option value="automatic">Automatic sunset / sunrise</option><option value="fixed-local">Fixed local time override</option><option value="disabled">Disabled</option></select></label><div v-if="draft.nightMode!=='disabled'" class="ac-spin-field">
+          <label for="ac-night-speed">Maximum night moving speed ({{ speedUnit }})</label>
+          <div class="ac-stepper">
+            <button type="button" aria-label="Decrease maximum night moving speed" :disabled="stepped('night','max',-1)===draft.nightSpeed" @click="stepPace('night','max',-1)">−</button>
+            <input id="ac-night-speed" type="text" inputmode="decimal" role="spinbutton" :aria-valuenow="draft.nightSpeed.trim()&&Number.isFinite(Number(draft.nightSpeed))?Number(draft.nightSpeed):undefined" :aria-valuemin="0" :value="draft.nightSpeed" @input="setPace('night','max',($event.target as HTMLInputElement).value)" @keydown.up.prevent="stepPace('night','max',1)" @keydown.down.prevent="stepPace('night','max',-1)">
+            <button type="button" aria-label="Increase maximum night moving speed" :disabled="stepped('night','max',1)===draft.nightSpeed" @click="stepPace('night','max',1)">+</button>
+          </div>
+        </div></div>
+        <div v-if="draft.nightMode==='fixed-local'" class="ac-grid"><label>Night begins<input v-model="draft.nightStart" type="time"></label><label>Night ends<input v-model="draft.nightEnd" type="time"></label></div>
+        <p class="ac-note" v-if="draft.nightMode==='automatic'">Night is determined from route location and elapsed time, not from the browser's clock.</p>
+      </section>
+      <section aria-labelledby="ac-terrain-heading">
+        <div class="ac-terrain-heading">
+          <h3 id="ac-terrain-heading">Elevation-aware pacing</h3>
+          <button ref="terrainHelpButton" type="button" class="ac-help-icon" aria-label="Help: Elevation-aware pacing" title="Help: Elevation-aware pacing" :aria-expanded="terrainHelpOpen" aria-controls="ac-terrain-help" @click="terrainHelpOpen=!terrainHelpOpen">?</button>
+        </div>
+        <div v-show="terrainHelpOpen" id="ac-terrain-help" class="ac-terrain-help" role="region" aria-labelledby="ac-terrain-help-title">
+          <div class="ac-help-heading"><h4 id="ac-terrain-help-title">How elevation-aware pacing works</h4><button type="button" class="ac-help-close" aria-label="Close elevation help" @click="closeTerrainHelp()">×</button></div>
+          <p><strong>Grade thresholds:</strong> ERP calculates average rise/run over local sections of about 100 m, not the whole route. Sections above the uphill threshold are uphill; below the downhill threshold are downhill; between them (including the boundaries) is flat.</p>
+          <figure class="ac-terrain-figure">
+            <svg viewBox="0 0 320 150" role="img" aria-labelledby="ac-grade-diagram-title ac-grade-diagram-desc">
+              <title id="ac-grade-diagram-title">Example route elevation profile and local grade window</title>
+              <desc id="ac-grade-diagram-desc">A route climbs, levels out, descends and levels out again. A bracket on the climbing section represents an approximately 100-meter window for average grade. In this example the thresholds are plus and minus two percent.</desc>
+              <path d="M12 104 L40 88 L80 57 L119 32 L173 32 L207 58 L252 104 L308 104 L308 115 L12 115 Z" fill="#263e52"/>
+              <path d="M12 104 L40 88 L80 57 L119 32" fill="none" stroke="#f2ad68" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+              <path d="M119 32 L173 32" stroke="#6bd5ab" stroke-width="3" stroke-linecap="round"/>
+              <path d="M173 32 L207 58 L252 104" fill="none" stroke="#86bffa" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+              <path d="M252 104 L308 104" stroke="#6bd5ab" stroke-width="3" stroke-linecap="round"/>
+              <text x="34" y="29" fill="#f2ad68" font-size="11" font-weight="600">Uphill</text>
+              <text x="146" y="20" text-anchor="middle" fill="#6bd5ab" font-size="11" font-weight="600">Flat</text>
+              <text x="231" y="29" fill="#86bffa" font-size="11" font-weight="600">Downhill</text>
+              <line x1="40" y1="88" x2="40" y2="121" stroke="#c2d3e3" stroke-width="1" stroke-dasharray="3 3"/>
+              <line x1="80" y1="57" x2="80" y2="121" stroke="#c2d3e3" stroke-width="1" stroke-dasharray="3 3"/>
+              <path d="M40 117 V123 M40 120 H80 M80 117 V123" stroke="#c2d3e3" stroke-width="1.3" fill="none"/>
+              <text x="60" y="137" text-anchor="middle" fill="#e8eef6" font-size="11">~100 m</text>
+              <text x="308" y="137" text-anchor="end" fill="#c2d3e3" font-size="10">Distance along route →</text>
+            </svg>
+            <figcaption>Illustrative profile, not your route data. Example thresholds: uphill &gt; +2%, flat −2% to +2%, downhill &lt; −2%.</figcaption>
+          </figure>
+          <p><strong>Speed factors:</strong> Elevation factors multiply your preferred moving speed by terrain: 0.8 means 20% slower uphill, 1.0 keeps your preferred speed, and 1.2 means 20% faster downhill. The terrain mix by distance determines each leg’s preferred-speed adjustment. Hard speed limits still apply.</p>
+          <p><strong>Minimum elevation coverage (0–1):</strong> the fraction of each riding leg's distance with usable elevation data. For example, 0.9 requires 90%. Below that minimum, or with no usable elevation data, terrain-aware validation fails. Any allowed unknown portion uses the neutral factor 1.0.</p>
+          <p><strong>Incomplete elevation:</strong> ERP does not draw an estimated grade across missing data. Gain and loss are calculated only from known sections. If coverage is sufficient, unknown portions use a neutral factor of 1.0, not an assumption of flat terrain. Hard terrain-specific speed limits require complete coverage.</p>
+          <figure class="ac-terrain-figure">
+            <svg viewBox="0 0 320 130" role="img" aria-labelledby="ac-missing-elevation-title ac-missing-elevation-desc">
+              <title id="ac-missing-elevation-title">Known and missing elevation along a route</title>
+              <desc id="ac-missing-elevation-desc">Two known elevation traces are separated by a shaded gap. No elevation line joins them because the terrain in the gap is unknown.</desc>
+              <rect x="118" y="12" width="89" height="88" fill="#f2ad68" opacity=".14"/>
+              <path d="M12 100 H308" stroke="#8399ac" fill="none"/>
+              <path d="M12 85 L40 68 L70 31 L95 21 L118 42 M207 70 L235 37 L264 57 L308 85" stroke="#6bd5ab" stroke-width="3" stroke-linejoin="round" fill="none"/>
+              <path d="M118 12 V100 M207 12 V100" stroke="#f2ad68" stroke-dasharray="3 3"/>
+              <text x="162" y="25" text-anchor="middle" fill="#f2ad68" font-size="11" font-weight="600">Missing data</text>
+              <text x="162" y="79" text-anchor="middle" fill="#f2ad68" font-size="10">Unknown terrain</text>
+              <text x="55" y="113" text-anchor="middle" fill="#6bd5ab" font-size="10">Known elevation</text>
+              <text x="259" y="113" text-anchor="middle" fill="#6bd5ab" font-size="10">Known elevation</text>
+              <text x="308" y="126" text-anchor="end" fill="#c2d3e3" font-size="9">Distance along route →</text>
+            </svg>
+            <figcaption>Illustrative elevation gap. No slope or elevation change is inferred across the gap.</figcaption>
+          </figure>
+          <p class="ac-help-note">Grade 0.02 = 2%. The percentage in a factor label indicates the preferred-speed change, not the slope.</p>
+        </div>
+        <label class="ac-check"><input v-model="draft.terrainEnabled" type="checkbox"> Adjust preferred speed by terrain</label>
+        <template v-if="draft.terrainEnabled">
+          <div class="ac-grid three">
+            <label>Uphill factor<span v-if="terrainFactorEffect(draft.terrain.uphillFactor)"> ({{ terrainFactorEffect(draft.terrain.uphillFactor) }})</span><input v-model.number="draft.terrain.uphillFactor" type="number" min="0" step="0.05"></label>
+            <label>Flat factor<span v-if="terrainFactorEffect(draft.terrain.flatFactor)"> ({{ terrainFactorEffect(draft.terrain.flatFactor) }})</span><input v-model.number="draft.terrain.flatFactor" type="number" min="0" step="0.05"></label>
+            <label>Downhill factor<span v-if="terrainFactorEffect(draft.terrain.downhillFactor)"> ({{ terrainFactorEffect(draft.terrain.downhillFactor) }})</span><input v-model.number="draft.terrain.downhillFactor" type="number" min="0" step="0.05"></label>
+          </div>
+          <div class="ac-grid three">
+            <label>Uphill grade threshold<span v-if="terrainRatioPercent(draft.terrain.uphillGrade,'uphill')"> ({{ terrainRatioPercent(draft.terrain.uphillGrade,'uphill') }})</span><input v-model.number="draft.terrain.uphillGrade" type="number" step="0.01"></label>
+            <label>Downhill grade threshold<span v-if="terrainRatioPercent(draft.terrain.downhillGrade,'downhill')"> ({{ terrainRatioPercent(draft.terrain.downhillGrade,'downhill') }})</span><input v-model.number="draft.terrain.downhillGrade" type="number" step="0.01"></label>
+            <label>Minimum elevation coverage<span v-if="terrainRatioPercent(draft.terrain.minimumCoverage,'coverage')"> ({{ terrainRatioPercent(draft.terrain.minimumCoverage,'coverage') }})</span><input v-model.number="draft.terrain.minimumCoverage" type="number" min="0" max="1" step="0.05"></label>
+          </div>
+        </template>
+        <p class="ac-note">Adjust preferred moving speed using local terrain. Hard speed limits still apply.</p>
+        <div v-if="metrics" class="ac-terrain">
+          <div v-for="({m,presentation},i) in terrainRows" :key="m.legId" :class="'ac-terrain-'+presentation.severity">
+            <strong>{{ snapshot.checkpoints[i].name }}</strong>
+            <span>{{ presentation.coverageText }}</span>
+            <span>Elevation gain / loss: +{{ format(m.gainM*(unit==='mi'?3.280839895:1)) }} / −{{ format(m.lossM*(unit==='mi'?3.280839895:1)) }} {{ unit==='mi'?'ft':'m' }}{{ m.unknownKm>0?' (known portions only)':'' }}</span>
+            <strong v-if="presentation.title" class="ac-terrain-message-title">{{ presentation.title }}</strong>
+            <span v-if="presentation.message">{{ presentation.message }}</span>
+            <small v-for="w in presentation.diagnostics" :key="w">{{ w }}</small>
+          </div>
+        </div>
+      </section>
+      <section aria-labelledby="ac-checkpoint-heading"><h3 id="ac-checkpoint-heading">Checkpoint constraints</h3>
+        <p id="ac-checkpoint-instructions" class="ac-note">Select each checkpoint in turn and review its available constraints. Check and configure only those you want to enforce during Auto Compute.</p>
+        <label>Checkpoint<select v-model="selected" aria-describedby="ac-checkpoint-instructions"><option v-for="c in snapshot.checkpoints" :key="c.id" :value="c.id">{{ c.name }} · {{ distance(c.occurrence.distanceKm) }}</option></select></label>
+        <template v-if="checkpoint && leg">
+          <label class="ac-check"><input type="checkbox" :checked="speedOverride?.lockedValue!==undefined" :disabled="leg.lengthKm===0" @change="lockSpeed(($event.target as HTMLInputElement).checked)"> Lock incoming segment speed ({{ format(Number(displaySpeed(speedOverride?.lockedValue ?? leg.originalKmh,unit))) }} {{ speedUnit }})</label>
+          <label class="ac-check" v-if="checkpoint.restEligible"><input type="checkbox" :checked="restOverride?.lockedValue!==undefined" @change="lockRest(($event.target as HTMLInputElement).checked)"> Lock current rest ({{ format((restOverride?.lockedValue ?? checkpoint.originalRestSec)/60) }} min)</label>
+          <p v-else class="ac-note">Current dwell is fixed: {{ format(checkpoint.originalRestSec/60) }} min.</p>
+          <template v-if="checkpoint.type!=='finish'"><div v-for="w in windowFields" :key="w.key" class="ac-window">
+            <label class="ac-check"><input type="checkbox" :checked="!!restOverride?.window?.[w.key]" @change="toggleWindow(w.key,($event.target as HTMLInputElement).checked)">{{ w.label }}</label>
+            <div v-if="restOverride?.window?.[w.key]" class="ac-grid window-grid">
+              <label>Date<input type="date" :value="restOverride.window[w.key]?.localDate" @input="editWindow(w.key,'localDate',($event.target as HTMLInputElement).value)"></label>
+              <label>Local time<input type="time" :value="restOverride.window[w.key]?.localTime" @input="editWindow(w.key,'localTime',($event.target as HTMLInputElement).value)"></label>
+              <label>Time zone<input list="ac-zones" :value="restOverride.window[w.key]?.zoneId" @input="editWindow(w.key,'zoneId',($event.target as HTMLInputElement).value)"></label>
+              <label>DST occurrence<select :value="restOverride.window[w.key]?.fold??''" @change="editWindow(w.key,'fold',($event.target as HTMLSelectElement).value)"><option value="">Unspecified</option><option value="earlier">Earlier</option><option value="later">Later</option></select></label>
+            </div>
+          </div></template>
+        </template>
+      </section>
+      <p v-if="stale" class="modal-error" role="alert">The active route changed. Close and reopen Auto Compute.</p>
+      <p v-else-if="liveError || error" class="modal-error ac-message" role="alert">{{ liveError || error }}</p>
+      <p v-if="status" class="ac-status" role="status">{{ status }}</p>
+      <p class="ac-note">Configuration only. Calculate and Apply will become available after the computation and transaction services are integrated. Closing discards this draft.</p>
+    </template>
+    <p v-else class="modal-error" role="alert">{{ error }}</p>
+    <footer class="modal-actions ac-actions">
+      <button type="button" class="primary-btn" :disabled="!draft || !!liveError || stale || busy" @click="validate">{{ busy?'Validating…':'Validate configuration' }}</button>
+      <button type="button" class="secondary-btn" disabled>Calculate</button><button type="button" class="secondary-btn" disabled>Apply</button>
+      <button type="button" class="secondary-btn" @click="dialog?.close()">Close</button>
+    </footer>
+  </dialog>
+</template>
+
+<style scoped>
+.auto-compute-dialog{margin:auto;width:min(760px,calc(100% - 24px));color:#e8eef6}
+.auto-compute-dialog::backdrop{background:#050b13c9;backdrop-filter:blur(5px)}
+.ac-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.ac-summary div{display:grid;gap:5px;background:#10283b;border:1px solid #304b63;border-radius:7px;padding:12px}
+.ac-summary small,.ac-note{color:#a6b9cc;font-size:12px;line-height:1.5}
+.ac-summary strong{font-size:18px}
+.ac-distance-warning{display:block;font-size:12px;line-height:1.5}
+.ac-distance-warning p{margin:6px 0}
+.ac-distance-warning .ac-check{margin-bottom:0;color:inherit}
+.ac-summary span{color:#a6b9cc;font-size:11px;line-height:1.4}
+.ac-spin-field{min-width:0;display:flex;flex-direction:column;gap:5px}
+.ac-stepper{display:grid;grid-template-columns:34px minmax(0,1fr) 34px;align-items:stretch;gap:3px;margin-top:auto}
+.ac-stepper input{min-width:0;width:100%;text-align:center;margin:0}
+.ac-stepper button{font-size:18px;border:1px solid #39566f;background:#20374b;color:#e8eef6;border-radius:6px;min-height:36px;padding:0;cursor:pointer}
+.ac-stepper button:hover:not(:disabled){background:#304d65}
+.ac-stepper button:focus-visible,.ac-stepper input:focus-visible{outline:2px solid #43d99b;outline-offset:2px}
+.ac-zone-actions{display:flex;flex-wrap:wrap;gap:6px}
+section{border-top:1px solid #30465b;padding-top:14px;margin-top:16px}
+h3{font-size:14px;margin:0 0 10px;color:#dcecff}
+label{display:block;font-size:12px;color:#afc1d2}
+label input:not([type=checkbox]),label select{display:block;width:100%;min-width:0;margin-top:5px}
+.ac-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:8px 0}
+.ac-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ac-check{display:flex;align-items:center;gap:9px;margin:9px 0;line-height:1.4}
+.ac-check input{width:auto;margin:0;accent-color:#43d99b;flex-shrink:0}
+.ac-warning{color:#ffcf91;background:#403328;border:1px solid #87663e;padding:10px;border-radius:6px}
+.ac-terrain-heading{display:flex;align-items:center;gap:8px;margin:0 0 10px}
+.ac-terrain-heading h3{margin:0}
+.ac-help-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border-radius:50%;border:1px solid #6485a4;color:#dcecff;background:#20374b;font-size:14px;font-weight:700;cursor:pointer;flex-shrink:0}
+.ac-help-icon:hover,.ac-help-icon[aria-expanded=true]{background:#304d65;border-color:#8db5d3}
+.ac-help-icon:focus-visible,.ac-help-close:focus-visible{outline:2px solid #43d99b;outline-offset:2px}
+.ac-terrain-help{background:#122b3d;border:1px solid #3c596e;border-radius:8px;padding:12px;margin:0 0 12px;color:#d0dfed;font-size:12px;line-height:1.5}
+.ac-help-heading{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ac-help-heading h4{font-size:13px;color:#e8eef6;margin:0}
+.ac-help-close{width:26px;height:26px;flex-shrink:0;padding:0;border:1px solid #516b81;border-radius:5px;background:#20374b;color:#e8eef6;font-size:19px;cursor:pointer}
+.ac-terrain-help p{margin:9px 0}
+.ac-terrain-help p:last-child{margin-bottom:0}
+.ac-terrain-figure{margin:10px 0;background:#0d1e2d;border:1px solid #355065;border-radius:6px;padding:8px}
+.ac-terrain-figure svg{display:block;width:100%;max-width:430px;height:auto;margin:0 auto}
+.ac-terrain-figure figcaption,.ac-help-note{color:#a6b9cc;font-size:11px;line-height:1.45}
+.ac-terrain{max-height:180px;overflow:auto;background:#10283b;padding:8px;border-radius:6px;font-size:12px}
+.ac-terrain div{display:grid;gap:3px;padding:8px;border-bottom:1px solid #30465b}
+.ac-terrain small{color:#f1c58c}
+.ac-terrain .ac-terrain-info .ac-terrain-message-title{color:#a8d4ff}
+.ac-terrain .ac-terrain-warning .ac-terrain-message-title{color:#f1c58c}
+.ac-terrain .ac-terrain-blocked .ac-terrain-message-title{color:#ffb7b7}
+.ac-terrain .ac-terrain-info{border-left:3px solid #86bffa}
+.ac-terrain .ac-terrain-warning{border-left:3px solid #f2ad68}
+.ac-terrain .ac-terrain-blocked{border-left:3px solid #f28a8a}
+.ac-window{padding:4px 0}
+.ac-message{white-space:pre-line}
+.ac-status{color:#abefcd;background:#163c33;border:1px solid #3c8064;padding:10px;font-size:12px;border-radius:6px}
+.ac-actions{flex-wrap:wrap;position:sticky;bottom:-24px;background:#132335;padding-bottom:12px}
+button:disabled{cursor:not-allowed;opacity:.5}
+@media(max-width:520px){.ac-summary{grid-template-columns:1fr}.ac-summary strong{font-size:14px}.ac-summary div{padding:8px}.ac-grid,.ac-grid.three{grid-template-columns:1fr}.ac-actions{bottom:-18px}}
+</style>

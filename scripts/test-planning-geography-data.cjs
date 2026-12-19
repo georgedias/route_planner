@@ -52,3 +52,40 @@ test('GD-017 Havana geographic start uses pinned 2026f civil rules',async()=>{
   assert.equal(start.clock.status,'resolved');assert.match(start.clock.rulesVersion,/^iana-tzdb-2026f/)
   assert.equal(new Date(start.clock.instantMs).toISOString(),'2026-11-01T05:30:00.000Z')
 })
+
+const traversal=import('../apps/web/src/services/planning/timedTraversal.ts')
+test('GD-018 actual geodesic envelope stays in known inland zone',async()=>{
+ const p=await api,a=[-96.8,32.77],b=[-96.79,32.78],g=await p.prepareRouteGeography([a,b],read)
+ assert.deepEqual(g.inspectGeodesicSegment(a,b),{status:'constant',zoneId:'America/Chicago'})
+})
+test('GD-019 real NM/TX boundary bracket, fixed night fails closed',async()=>{
+ const p=await api,{inspectTimedTraversal:run}=await traversal,a=[-103.06,34.8],b=[-103.04,34.8],g=await p.prepareRouteGeography([a,b],read)
+ assert.equal(g.inspectGeodesicSegment(a,b).status,'boundary')
+ const t=Date.parse('2026-06-21T11:30Z'),out=run([{kind:'moving',startMs:t,endMs:t+5*60000,from:a,to:b}],{mode:'fixed-local',maxKmh:18,startsAt:'22:00',endsAt:'06:00'},g)
+ assert.equal(out.status,'unresolved');assert.equal(out.geographicStatus,'unresolved')
+ assert(out.geography.some(s=>s.zoneId==='America/Denver'));assert(out.geography.some(s=>s.zoneId==='America/Chicago'))
+ assert(out.geography.some(s=>s.state==='boundary'))
+ assert.equal(out.geographicBrackets.length,1)
+ for(const tr of out.geographicBrackets){assert(tr.hiMs-tr.loMs<=1000);assert.equal(tr.fromZone,'America/Denver');assert.equal(tr.toZone,'America/Chicago')}
+ console.log('Actual NM/TX arc geographic brackets:',JSON.stringify(out.geographicBrackets),'uncertain ms:',out.totals.uncertainMovingMs)
+})
+test('GD-020 actual land-only coverage and seam never fabricate a fixed-local zone',async()=>{
+ const p=await api,a=[179.99,0],b=[-179.99,0],g=await p.prepareRouteGeography([a,b],read)
+ assert.equal(g.inspectGeodesicSegment(a,b).status,'unresolved')
+ assert.notEqual(g.inspectGeodesicSegment([0,0],[.001,0]).status,'constant')
+})
+test('GD-021 actual disputed zone remains unresolved over a short moving arc',async()=>{
+ const p=await api,a=[87.526148,43.839319],b=[87.5262,43.8394],g=await p.prepareRouteGeography([a,b],read)
+ assert.notEqual(g.inspectGeodesicSegment(a,b).status,'constant')
+})
+test('GD-022 360-mile-scale actual geographic data + synthetic timed geometry diagnostic',async()=>{
+ const p=await api,{inspectTimedTraversal:run}=await traversal
+ const points=Array.from({length:10001},(_,i)=>[-106+6.36*i/10000,34.8])
+ let reads=0;const start=performance.now(),g=await p.prepareRouteGeography(points,async(...args)=>{reads++;return read(...args)}),prepMs=performance.now()-start,initial=reads
+ const t=Date.parse('2026-06-21T11:00Z'),edges=points.slice(1).map((to,i)=>({kind:'moving',startMs:t+i*10000,endMs:t+(i+1)*10000,from:points[i],to}))
+ const started=performance.now(),r=run(edges,{mode:'automatic',maxKmh:18},g),elapsed=performance.now()-started
+ assert(r.totals,r.reason);assert.equal(r.status,'bounded');assert.equal(reads,initial);assert.equal(r.geographicStatus,'unresolved')
+ assert(r.geography.some(z=>z.zoneId==='America/Denver'));assert(r.geography.some(z=>z.zoneId==='America/Chicago'))
+ assert.equal(r.totals.dayMovingMs+r.totals.nightMovingMs+r.totals.uncertainMovingMs,100000000)
+ console.log(JSON.stringify({fixture:'10001-point actual-asset synthetic transect; diagnostic only',prepMs,traversalMs:elapsed,visited:r.visited,loadedBytes:g.loadedBytes,loadedZones:g.loadedZones,reads,geographicBrackets:r.geographicBrackets.length,nightTransitions:r.nightTransitions.length}))
+})

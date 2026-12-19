@@ -1,6 +1,7 @@
 import type { PlanningPosition } from '../../types/route'
 import type { GeographicZoneLookup } from './geographicTime.ts'
 import { validPosition, validZone } from './constraintValidation.ts'
+import { sphericalArc } from './sphericalArc.ts'
 
 export const GEOGRAPHIC_VERSION = '2026f'
 const MANIFEST_SHA = 'fb980fb10dbf9f19f406328b16abe8e0ff50a8d11a9fd0949b6ae81f8176c772'
@@ -20,6 +21,8 @@ export interface RouteGeographicProvider extends GeographicZoneLookup {
   readonly loadedZones: number
   /** Straight longitude/latitude segment only; not a certificate for a great-circle arc. */
   inspectLinearSegment(a: PlanningPosition, b: PlanningPosition): SegmentZone
+  /** Conservative minor-arc envelope; boundary means possible contact, not a proven crossing. */
+  inspectGeodesicSegment(a: PlanningPosition, b: PlanningPosition): SegmentZone
 }
 const EPS = 1e-8
 const MAX_POINTS = 100001, MAX_CELLS = 1024, MAX_LOADED_ZONES = 128, MAX_BYTES = 96 * 1024 * 1024
@@ -116,6 +119,21 @@ function intersects(poly: IndexedPolygon,a: PlanningPosition,b: PlanningPosition
   }
   return false
 }
+// An edge-box overlap is deliberately sufficient to withhold a constant-zone
+// certificate. It includes holes and enclosed polygon boundaries, not just
+// edges that intersect the chord. Subdivision tightens the envelope.
+function boundaryInBox(poly:IndexedPolygon,box:Box):boolean {
+  if(!overlaps(poly.box,box))return false
+  for(const r of poly.rings){
+    const seen=new Set<number>()
+    for(let y=row(box[1]-EPS);y<=row(box[3]+EPS);y++)for(const i of r.rows.get(y)??[]){
+      if(seen.has(i))continue
+      seen.add(i)
+      if(overlaps(boxOf(r.points[i-1],r.points[i]),box))return true
+    }
+  }
+  return false
+}
 async function sha(data: Uint8Array): Promise<string> {
   // Copy to a guaranteed ArrayBuffer (also compatible with Node Buffer inputs).
   const bytes=new Uint8Array(data)
@@ -134,7 +152,9 @@ export async function prepareRouteGeography(route: readonly PlanningPosition[],r
   for(let i=0;i<points.length;i++){
     const p=points[i];add(pointBox(p))
     if(i&&Math.abs(p[0]-points[i-1][0])<=180)add(boxOf(points[i-1],p))
-    // Date-line-crossing segments are unresolved until a seam-aware traversal adapter is qualified.
+    if(i)for(const envelope of sphericalArc(points[i-1],p)?.boxes()??[])add(envelope)
+    // The split date-line envelopes load candidates, but seam contact itself
+    // stays unresolved with the land-only planar polygon dataset.
   }
   const manifestBytes=await read('manifest.json',1024*1024,signal);checkAbort(signal)
   if(manifestBytes.length>1024*1024)throw new Error('Geographic manifest too large')
@@ -181,7 +201,16 @@ export async function prepareRouteGeography(route: readonly PlanningPosition[],r
     const start=lookup(a),end=lookup(b)
     return start?.length===1&&end?.length===1&&start[0]===end[0]?{status:'constant',zoneId:start[0]}:{status:'unresolved',reason:'Unique zone not established'}
   }
-  return Object.freeze({dataVersion:GEOGRAPHIC_VERSION,license:'ODbL-1.0',loadedBytes,loadedZones:zones.size,lookup,inspectLinearSegment})
+  function inspectGeodesicSegment(a:PlanningPosition,b:PlanningPosition):SegmentZone {
+    const boxes=sphericalArc(a,b)?.boxes()
+    if(!boxes||boxes.length!==1||seam(a)||seam(b))return {status:'unresolved',reason:'Unsupported polar, antipodal or date-line arc'}
+    const box=boxes[0],list=candidates(box)
+    if(!list)return {status:'unresolved',reason:'Geographic arc cells not loaded'}
+    for(const z of list)for(const p of z.polygons)if(boundaryInBox(p,box))return {status:'boundary',reason:'Arc envelope may touch a geographic polygon boundary'}
+    const start=lookup(a),end=lookup(b)
+    return start?.length===1&&end?.length===1&&start[0]===end[0]?{status:'constant',zoneId:start[0]}:{status:'unresolved',reason:'Unique zone not established'}
+  }
+  return Object.freeze({dataVersion:GEOGRAPHIC_VERSION,license:'ODbL-1.0',loadedBytes,loadedZones:zones.size,lookup,inspectLinearSegment,inspectGeodesicSegment})
 }
 /** Same-origin app assets, never a coordinate-bearing external request. */
 export function createGeographicAssetReader(base: URL, fetcher: typeof fetch=fetch): GeographicAssetReader {

@@ -1,0 +1,379 @@
+{
+  "source": "Astronomy Engine 2.1.19, Don Cross, MIT; https://github.com/cosinekitty/astronomy",
+  "tarball": "https://registry.npmjs.org/astronomy-engine/-/astronomy-engine-2.1.19.tgz",
+  "tarballSha256": "605e9e9ebd0a364f1c5b556f10c1f163e4b8aa63b97ada1ab72e960d73189cdd",
+  "engineSha256": "729c0ce37cc1a8096034a689039a5f04585ee8184177c638e8c74dec4fa3185a",
+  "horizonDeg": -0.8333,
+  "method": "Topocentric geometric altitude; sign-change reference sampling and millisecond bisection; no terrain/refraction model.",
+  "stationary": [
+    {
+      "name": "Dallas summer",
+      "position": [
+        -96.797,
+        32.7767
+      ],
+      "startMs": 1782000000000,
+      "endMs": 1782086400000,
+      "events": [
+        {
+          "instantMs": 1782005894603,
+          "from": "day",
+          "to": "night"
+        },
+        {
+          "instantMs": 1782040779743,
+          "from": "night",
+          "to": "day"
+        }
+      ],
+      "initial": "day"
+    },
+    {
+      "name": "Denver winter",
+      "position": [
+        -104.9903,
+        39.7392
+      ],
+      "startMs": 1797811200000,
+      "endMs": 1797897600000,
+      "events": [
+        {
+          "instantMs": 1797862652742,
+          "from": "night",
+          "to": "day"
+        },
+        {
+          "instantMs": 1797896327541,
+          "from": "day",
+          "to": "night"
+        }
+      ],
+      "initial": "night"
+    },
+    {
+      "name": "New York early range",
+      "position": [
+        -74.006,
+        40.7128
+      ],
+      "startMs": 953510400000,
+      "endMs": 953596800000,
+      "events": [
+        {
+          "instantMs": 953549930265,
+          "from": "night",
+          "to": "day"
+        },
+        {
+          "instantMs": 953593711750,
+          "from": "day",
+          "to": "night"
+        }
+      ],
+      "initial": "night"
+    },
+    {
+      "name": "London late range",
+      "position": [
+        -0.1276,
+        51.5072
+      ],
+      "startMs": 4093718400000,
+      "endMs": 4093804800000,
+      "events": [
+        {
+          "instantMs": 4093739223971,
+          "from": "night",
+          "to": "day"
+        },
+        {
+          "instantMs": 4093783096126,
+          "from": "day",
+          "to": "night"
+        }
+      ],
+      "initial": "night"
+    },
+    {
+      "name": "Sydney winter",
+      "position": [
+        151.2093,
+        -33.8688
+      ],
+      "startMs": 1782000000000,
+      "endMs": 1782086400000,
+      "events": [
+        {
+          "instantMs": 1782024828779,
+          "from": "day",
+          "to": "night"
+        },
+        {
+          "instantMs": 1782075610559,
+          "from": "night",
+          "to": "day"
+        }
+      ],
+      "initial": "day"
+    },
+    {
+      "name": "Cape Town summer",
+      "position": [
+        18.4241,
+        -33.9249
+      ],
+      "startMs": 1797811200000,
+      "endMs": 1797897600000,
+      "events": [
+        {
+          "instantMs": 1797823908658,
+          "from": "night",
+          "to": "day"
+        },
+        {
+          "instantMs": 1797875812788,
+          "from": "day",
+          "to": "night"
+        }
+      ],
+      "initial": "night"
+    },
+    {
+      "name": "Kathmandu spring",
+      "position": [
+        85.324,
+        27.7172
+      ],
+      "startMs": 1773964800000,
+      "endMs": 1774051200000,
+      "events": [
+        {
+          "instantMs": 1773966181621,
+          "from": "night",
+          "to": "day"
+        },
+        {
+          "instantMs": 1774009788674,
+          "from": "day",
+          "to": "night"
+        }
+      ],
+      "initial": "night"
+    },
+    {
+      "name": "Singapore equinox",
+      "position": [
+        103.8198,
+        1.3521
+      ],
+      "startMs": 1790035200000,
+      "endMs": 1790121600000,
+      "events": [
+        {
+          "instantMs": 1790074848219,
+          "from": "day",
+          "to": "night"
+        },
+        {
+          "instantMs": 1790117637482,
+          "from": "night",
+          "to": "day"
+        }
+      ],
+      "initial": "day"
+    },
+    {
+      "name": "Kiritimati summer",
+      "position": [
+        -157.34,
+        1.98
+      ],
+      "startMs": 1782000000000,
+      "endMs": 1782086400000,
+      "events": [
+        {
+          "instantMs": 1782016690138,
+          "from": "day",
+          "to": "night"
+        },
+        {
+          "instantMs": 1782059049307,
+          "from": "night",
+          "to": "day"
+        }
+      ],
+      "initial": "day"
+    },
+    {
+      "name": "Ushuaia winter",
+      "position": [
+        -68.303,
+        -54.8019
+      ],
+      "startMs": 1782000000000,
+      "endMs": 1782086400000,
+      "events": [
+        {
+          "instantMs": 1782046731936,
+          "from": "night",
+          "to": "day"
+        },
+        {
+          "instantMs": 1782072676718,
+          "from": "day",
+          "to": "night"
+        }
+      ],
+      "initial": "night"
+    },
+    {
+      "name": "Reykjavik spring",
+      "position": [
+        -21.9426,
+        64.1466
+      ],
+      "startMs": 1773964800000,
+      "endMs": 1774051200000,
+      "events": [
+        {
+          "instantMs": 1773991717863,
+          "from": "night",
+          "to": "day"
+        },
+        {
+          "instantMs": 1774035804674,
+          "from": "day",
+          "to": "night"
+        }
+      ],
+      "initial": "night"
+    },
+    {
+      "name": "Tromso autumn",
+      "position": [
+        18.9553,
+        69.6492
+      ],
+      "startMs": 1790035200000,
+      "endMs": 1790121600000,
+      "events": [
+        {
+          "instantMs": 1790051040516,
+          "from": "night",
+          "to": "day"
+        },
+        {
+          "instantMs": 1790095660138,
+          "from": "day",
+          "to": "night"
+        }
+      ],
+      "initial": "night"
+    },
+    {
+      "name": "Tromso polar day",
+      "position": [
+        18.9553,
+        69.6492
+      ],
+      "startMs": 1782000000000,
+      "endMs": 1782086400000,
+      "events": [],
+      "initial": "day"
+    },
+    {
+      "name": "Tromso polar night",
+      "position": [
+        18.9553,
+        69.6492
+      ],
+      "startMs": 1797811200000,
+      "endMs": 1797897600000,
+      "events": [],
+      "initial": "night"
+    }
+  ],
+  "moving": [
+    {
+      "name": "Dallas moving sunrise",
+      "startMs": 1782040419743,
+      "endMs": 1782041139743,
+      "from": [
+        -96.797,
+        32.76
+      ],
+      "to": [
+        -96.797,
+        32.79
+      ],
+      "events": [
+        {
+          "instantMs": 1782040780009,
+          "from": "night",
+          "to": "day"
+        }
+      ]
+    },
+    {
+      "name": "Sydney moving sunset",
+      "startMs": 1782024468779,
+      "endMs": 1782025188779,
+      "from": [
+        151.2093,
+        -33.85
+      ],
+      "to": [
+        151.2093,
+        -33.88
+      ],
+      "events": [
+        {
+          "instantMs": 1782024829359,
+          "from": "day",
+          "to": "night"
+        }
+      ]
+    },
+    {
+      "name": "Date-line equatorial moving sunrise",
+      "startMs": 1782063600000,
+      "endMs": 1782066000000,
+      "from": [
+        179.95,
+        0
+      ],
+      "to": [
+        -179.95,
+        0
+      ],
+      "events": [
+        {
+          "instantMs": 1782064695882,
+          "from": "night",
+          "to": "day"
+        }
+      ]
+    }
+  ],
+  "grazing": {
+    "name": "Near-grazing Arctic Circle horizon",
+    "startMs": 1782043200000,
+    "endMs": 1782129600000,
+    "position": [
+      0,
+      65.73
+    ],
+    "events": [
+      {
+        "instantMs": 1782086305354,
+        "from": "day",
+        "to": "night"
+      },
+      {
+        "instantMs": 1782086726541,
+        "from": "night",
+        "to": "day"
+      }
+    ]
+  }
+}

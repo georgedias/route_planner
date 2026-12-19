@@ -2,6 +2,7 @@ import type { NightConstraint, PlanningPosition } from '../../types/route'
 import { createPinnedClockRules } from './pinnedClockRules.ts'
 import { validLocalTime, validPosition } from './constraintValidation.ts'
 import { type ClockRules, type GeographicZoneLookup, resolveGeographicZone, supportedInstant } from './geographicTime.ts'
+import { EARTH_RADIUS_KM, sphericalArc } from './sphericalArc.ts'
 import { APPARENT_HORIZON_DEG, approximateSolar, type Daylight, type SolarModel, solarDaylight, solarElevation } from './solarTime.ts'
 
 const minute=(s:string)=>Number(s.slice(0,2))*60+Number(s.slice(3,5))
@@ -61,19 +62,6 @@ export function inspectMarginInterval(sample:(instantMs:number)=>MarginSample|nu
   return {status:unknown?'unresolved':'bounded',leaves,transitions,visited,...(unknown?{reason:'Uncertain horizon interval'}:{})}
 }
 
-const rad=Math.PI/180,R=6371.0088
-const v=([lon,lat]:PlanningPosition)=>[Math.cos(lat*rad)*Math.cos(lon*rad),Math.cos(lat*rad)*Math.sin(lon*rad),Math.sin(lat*rad)]
-function shortArc(a:PlanningPosition,b:PlanningPosition){
-  const A=v(a),B=v(b),dot=A.reduce((s,x,i)=>s+x*B[i],0),cross=[A[1]*B[2]-A[2]*B[1],A[2]*B[0]-A[0]*B[2],A[0]*B[1]-A[1]*B[0]]
-  const angle=Math.atan2(Math.hypot(...cross),dot)
-  const sin=Math.sin(angle)
-  return {angle,at(f:number):PlanningPosition{
-    if(f<=0||angle<1e-14)return a
-    if(f>=1)return b
-    const p=A.map((x,i)=>(x*Math.sin((1-f)*angle)+B[i]*Math.sin(f*angle))/sin)
-    return [Math.atan2(p[1],p[0])/rad,Math.atan2(p[2],Math.hypot(p[0],p[1]))/rad]
-  }}
-}
 /** Conservative bound for the USNO approximation only:
  * sidereal rotation < .00419 deg/s + solar ecliptic angular motion < .000013 deg/s,
  * covered by .005 deg/s, plus observer angular speed on the short great-circle arc.
@@ -81,9 +69,9 @@ function shortArc(a:PlanningPosition,b:PlanningPosition){
  */
 export function inspectApproximateSolarStep(startMs:number,endMs:number,from:PlanningPosition,to:PlanningPosition,maxNodes=4096):IntervalInspection {
   if(!validPosition(from)||!validPosition(to)||!supportedInstant(startMs)||!supportedInstant(endMs)||endMs<=startMs||endMs-startMs>60000)return {status:'unresolved',leaves:[],transitions:[],visited:0,reason:'Unsupported step'}
-  const arc=shortArc(from,to)
-  if(arc.angle*R>1+1e-9)return {status:'unresolved',leaves:[],transitions:[],visited:0,reason:'Step exceeds one kilometre'}
-  const durationSec=(endMs-startMs)/1000,rate=.005+arc.angle/rad/durationSec
+  const arc=sphericalArc(from,to)
+  if(!arc||arc.angle*EARTH_RADIUS_KM>1+1e-9)return {status:'unresolved',leaves:[],transitions:[],visited:0,reason:'Step exceeds one kilometre'}
+  const durationSec=(endMs-startMs)/1000,rate=.005+arc.angle*180/Math.PI/durationSec
   return inspectMarginInterval(t=>{
     const elevation=solarElevation(t,arc.at((t-startMs)/(endMs-startMs)))
     return elevation===null?null:{marginDeg:elevation-APPARENT_HORIZON_DEG,errorDeg:0}

@@ -39,7 +39,16 @@ test('GD-015 disputed timekeeping locations are not silently resolved',async()=>
 test('GD-016 geographic start resolves route coordinate rather than runtime host zone',async()=>{
   const p=await api,c=await clock,point=[-104.9903,39.7392]
   const g=await p.prepareRouteGeography([point],read)
-  const start=c.resolvePlanningStart({geometry:{points:[point]},start:{localDate:'2026-06-21',localTime:'06:00'}},c.createIntlClockRules(),g)
+  const start=c.resolvePlanningStart({geometry:{points:[point]},start:{localDate:'2026-06-21',localTime:'06:00'}},undefined,g)
   assert.equal(start.zoneSource,'geographic');assert.equal(start.zoneDataVersion,'2026f')
-  assert.equal(start.clock.status,'resolved');assert.equal(new Date(start.clock.instantMs).toISOString(),'2026-06-21T12:00:00.000Z')
+  assert.equal(start.clock.status,'resolved');assert.match(start.clock.rulesVersion,/^iana-tzdb-2026f/);assert.equal(new Date(start.clock.instantMs).toISOString(),'2026-06-21T12:00:00.000Z')
+})
+
+test('GD-017 Havana geographic start uses pinned 2026f civil rules',async()=>{
+  const p=await api,c=await clock,point=[-82.36,23.1]
+  const g=await p.prepareRouteGeography([point],read)
+  const start=c.resolvePlanningStart({geometry:{points:[point]},start:{localDate:'2026-11-01',localTime:'01:30'}},undefined,g)
+  assert.equal(start.zoneSource,'geographic');assert.equal(start.clock.zoneId,'America/Havana')
+  assert.equal(start.clock.status,'resolved');assert.match(start.clock.rulesVersion,/^iana-tzdb-2026f/)
+  assert.equal(new Date(start.clock.instantMs).toISOString(),'2026-11-01T05:30:00.000Z')
 })

@@ -1,3 +1,4 @@
+import { validPinnedZone } from './pinnedZoneData.ts'
 import type { Bounds, PartialBounds, PreferenceOverride, RestOverride, RoutePlanningConfigV1, StartClock } from '../../types/route'
 
 const fail = (message: string): never => { throw new Error(message) }
@@ -37,8 +38,7 @@ export function validLocalDate(v: unknown): v is string {
 }
 export const validLocalTime = (v: unknown): v is string => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v)
 export function validZone(v: unknown): v is string {
-  if (!text(v) || /^[+-]/.test(v)) return false
-  try { new Intl.DateTimeFormat('en',{timeZone:v}); return true } catch { return false }
+  return validPinnedZone(v)
 }
 function assertClock(v: unknown): asserts v is StartClock {
   if (!record(v)) throw new Error('Invalid local checkpoint window')

@@ -1,4 +1,5 @@
 import type { LocalWindow, PlanningPosition, PlanningSnapshot, StartClock } from '../../types/route'
+import { createPinnedClockRules } from './pinnedClockRules.ts'
 import { validLocalDate, validLocalTime, validPosition, validZone } from './constraintValidation.ts'
 
 export type CivilTime = Readonly<{ localDate: string; localTime: string; zoneId: string; fold?: 'earlier' | 'later' }>
@@ -92,7 +93,7 @@ export function resolveGeographicZone(position:PlanningPosition,lookup?:Geograph
 }
 export type StartResolution = Readonly<{ status:'zone-unresolved'; zone:ZoneResolution }> |
   Readonly<{ status:'clock'; zoneSource:'explicit'|'geographic'; zoneDataVersion:string; clock:ClockResolution }>
-export function resolvePlanningStart(snapshot:PlanningSnapshot,rules:ClockRules,lookup?:GeographicZoneLookup):StartResolution {
+export function resolvePlanningStart(snapshot:PlanningSnapshot,rules:ClockRules=createPinnedClockRules(),lookup?:GeographicZoneLookup):StartResolution {
   const start=snapshot.start
   if(start.zoneId!==undefined)return {status:'clock',zoneSource:'explicit',zoneDataVersion:lookup?.dataVersion??'unavailable',clock:rules.resolve({...start,zoneId:start.zoneId})}
   const zone=resolveGeographicZone(snapshot.geometry.points[0],lookup)
@@ -100,7 +101,7 @@ export function resolvePlanningStart(snapshot:PlanningSnapshot,rules:ClockRules,
   return {status:'clock',zoneSource:'geographic',zoneDataVersion:zone.dataVersion,clock:rules.resolve({...start,zoneId:zone.zoneId})}
 }
 export type ResolvedWindow = Readonly<{ arrivalNotAfterMs?:number; departureNotBeforeMs?:number; departureNotAfterMs?:number }>
-export function resolveWindow(window:LocalWindow,rules:ClockRules):Readonly<{status:'resolved';window:ResolvedWindow}>|Readonly<{status:'unresolved';field:string;reason:string}> {
+export function resolveWindow(window:LocalWindow,rules:ClockRules=createPinnedClockRules()):Readonly<{status:'resolved';window:ResolvedWindow}>|Readonly<{status:'unresolved';field:string;reason:string}> {
   const out:{arrivalNotAfterMs?:number;departureNotBeforeMs?:number;departureNotAfterMs?:number}={}
   for(const k of ['arrivalNotAfter','departureNotBefore','departureNotAfter'] as const){
     const input:StartClock|undefined=window[k]

@@ -1,4 +1,5 @@
 import type { NightConstraint, PlanningPosition } from '../../types/route'
+import { createPinnedClockRules } from './pinnedClockRules.ts'
 import { validLocalTime, validPosition } from './constraintValidation.ts'
 import { type ClockRules, type GeographicZoneLookup, resolveGeographicZone, supportedInstant } from './geographicTime.ts'
 import { APPARENT_HORIZON_DEG, approximateSolar, type Daylight, type SolarModel, solarDaylight, solarElevation } from './solarTime.ts'
@@ -12,7 +13,7 @@ export function fixedDaylight(rules:ClockRules,instantMs:number,zoneId:string,st
   return (a<b?t>=a&&t<b:t>=a||t<b)?'night':'day'
 }
 export type NightEvaluation=Readonly<{ daylight:Daylight; maximumKmh:number|null; status:'resolved'|'unresolved' }>
-export function evaluateNight(constraint:NightConstraint,instantMs:number,position:PlanningPosition,rules:ClockRules,lookup?:GeographicZoneLookup,solar:SolarModel=approximateSolar):NightEvaluation {
+export function evaluateNight(constraint:NightConstraint,instantMs:number,position:PlanningPosition,rules:ClockRules=createPinnedClockRules(),lookup?:GeographicZoneLookup,solar:SolarModel=approximateSolar):NightEvaluation {
   let daylight:Daylight
   if(constraint.mode==='fixed-local'){
     const z=resolveGeographicZone(position,lookup)
@@ -89,7 +90,7 @@ export function inspectApproximateSolarStep(startMs:number,endMs:number,from:Pla
   },startMs,endMs,rate,maxNodes)
 }
 /** Fixed local boundaries are only bounded for a caller-certified constant zone over this step,
- * under the provisional modern minute-aligned rule contract. Geographic zone transitions need
+ * under the modern minute-aligned rule contract (verified for the pinned IANA table). Geographic zone transitions need
  * the reviewed polygon provider; point lookup alone cannot certify a moving interval.
  */
 export function inspectFixedZoneStep(rules:ClockRules,zoneId:string,startMs:number,endMs:number,nightStart:string,nightEnd:string,constantZoneCertified:boolean):IntervalInspection {

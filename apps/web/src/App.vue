@@ -27,6 +27,8 @@
   const HelpPage = defineAsyncComponent(() => import('./components/HelpPage.vue'))
   const AboutDialog = defineAsyncComponent(() => import('./components/AboutDialog.vue'))
   const RouteModificationDialog = defineAsyncComponent(() => import('./components/RouteModificationDialog.vue'))
+  const AutoComputeDialog = defineAsyncComponent(() => import('./components/AutoComputeDialog.vue'))
+  const autoComputeOpen = ref(false)
   const routeModificationOpen = ref(false)
   const routeModificationSelection = ref<MapModificationSelection | null>(null)
   let previewLabels: maplibregl.Marker[] = []
@@ -95,7 +97,7 @@
   let discoveryPopup: maplibregl.Popup | null = null
   function closeDiscoveryPopup() { discoveryPopup?.remove(); discoveryPopup = null }
   function openRouteModification(selection: MapModificationSelection | null = null) {
-    if (routeModificationOpen.value) return
+    if (routeModificationOpen.value || autoComputeOpen.value) return
     closeDiscoveryPopup()
     routeModificationSelection.value = selection
     routeModificationOpen.value = true
@@ -1472,6 +1474,7 @@
 <template>
   <div v-if="store.transactionBusy" role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#172a3b;color:white;padding:12px;text-align:center">Saving route transaction…</div>
   <div class="app-shell" :inert="store.transactionBusy || undefined">
+    <AutoComputeDialog v-if="autoComputeOpen" :route="store.route" @close="autoComputeOpen = false" />
     <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
@@ -1861,6 +1864,7 @@
             <option value="24h">24-hour</option>
           </select></label
         >
+        <button type="button" class="primary-btn" style="width: 100%; margin-top: 12px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || routeModificationOpen" @click="autoComputeOpen = true">Auto Compute</button>
         <div class="section-label">IMPORT / LOAD ROUTE</div>
         <div class="import-actions">
           <button type="button" :disabled="uploadingRoute" @click="openFilePicker">

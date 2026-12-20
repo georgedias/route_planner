@@ -77,3 +77,9 @@ test('POIQ-014 deterministic query from reordered duplicate selections',()=>{
  const b=compile(request('points',[[0,0]],{entityIds:['hospital','fuel']}))
  assert.deepEqual(a,b);assert(Object.isFrozen(a.queries[0].part.coords))
 })
+test('POIQ-015 prepared radius filter agrees with exact original-scope projection',()=>{
+ for(const input of [request('line',[[0,0],[.1,.1],[.1,0],[0,0]]),request('points',[[0,0],[.1,.1]])]){
+  const p=g.validatePoiSearch(input),radius=g.SEARCH_RADIUS_METERS[p.radiusId],filter=g.createPoiRadiusFilter(p.shape,radius)
+  for(let i=0;i<100;i++){const point=[(i%10)*.015-.02,Math.floor(i/10)*.015-.02];assert.equal(filter(point),g.poiProximity(point,p.shape).meters<=radius+.001)}
+ }
+})

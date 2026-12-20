@@ -15,3 +15,36 @@ export interface PoiSearchRequestV1 {
   readonly radiusId: RadiusId
   readonly shape: PoiSearchShape
 }
+
+/** Provider identities are stable across partitions; representative centers are not entrances. */
+export type PoiFacility = Readonly<{
+  key: import('./planning').ProviderKey
+  entityIds: readonly EntityId[]
+  position: PoiSearchCoordinate
+  positionKind: 'mapped-point' | 'representative-center'
+  mappingConfidence: 'standard' | 'candidate-limited'
+  name?: string
+  address?: string
+  openingHours?: string
+  phone?: string
+  website?: string
+  access?: string
+}>
+export type PoiDiscoveryCoverage = Readonly<{
+  plannedPartitions: number
+  completedPartitions: number
+  truncated: boolean
+  gaps: readonly string[]
+}>
+export type PoiSearchResponseV1 = Readonly<{
+  contractVersion: 1
+  catalogVersion: 1
+  status: 'complete' | 'partial' | 'unavailable' | 'failed'
+  candidates: readonly PoiFacility[]
+  coverage: PoiDiscoveryCoverage
+  fetchedAtMs: number
+  osmTimestamp?: string
+  fromCache: boolean
+  attribution: string
+  diagnostics: readonly string[]
+}>

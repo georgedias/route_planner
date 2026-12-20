@@ -150,3 +150,16 @@ export function poiProximity(value:unknown,shape:PoiSearchShape){
   }
   return {meters,occurrences}
 }
+
+/** Precompute original geometry once per search; early exit on an in-radius
+ * representative point. Full occurrence projection is a separate client concern.
+ */
+export function createPoiRadiusFilter(shape:PoiSearchShape,radiusMeters:number){
+  const vectors=(shape.kind==='corridor'?shape.coordinates:shape.centers).map(vector)
+  return (value:unknown):boolean=>{
+    const p=vector(coordinate(value)),limit=radiusMeters+0.001
+    if(shape.kind==='points')return vectors.some(v=>R*angle(p,v)<=limit)
+    for(let i=1;i<vectors.length;i++)if(projection(p,vectors[i-1],vectors[i]).meters<=limit)return true
+    return false
+  }
+}

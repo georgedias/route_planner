@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common'
 import { createHash } from 'node:crypto'
 import { readBoundedResponse } from './bounded-response'
+import { sharedOverpassBudget } from './overpass-budget'
 
 type RestStopCategory = 'convenience' | 'fuel' | 'food' | 'restrooms' | 'water'
 type Coordinate = [number, number]
@@ -83,7 +84,6 @@ const CATEGORY_LABELS: Record<RestStopCategory, string> = {
 export class RestStopDiscoveryService {
   private readonly logger = new Logger(RestStopDiscoveryService.name)
   private readonly cache = new Map<string, CacheEntry>()
-  private readonly upstreamRequests: number[] = []
   private readonly endpoints = this.resolveEndpoints()
   private readonly endpointHealth = new Map<string, EndpointHealth>()
   private nextEndpointIndex = 0
@@ -101,7 +101,14 @@ export class RestStopDiscoveryService {
     if (cached) this.cache.delete(cacheKey)
 
     const query = this.buildQuery(request)
-    const payload = await this.fetchOverpass(query)
+    const deadline = AbortSignal.timeout(65_000)
+    let payload: OverpassResponse
+    try {
+      payload = await sharedOverpassBudget.run(deadline, () => this.fetchOverpass(query, deadline))
+    } catch (error) {
+      if (error instanceof HttpException) throw error
+      throw new ServiceUnavailableException('Place discovery is temporarily unavailable. Please try again later.')
+    }
 
     const results = this.toResults(payload.elements ?? [])
     const value = {
@@ -148,7 +155,7 @@ export class RestStopDiscoveryService {
    * temporarily cooled down so repeated user searches do not keep hitting an
    * overloaded public instance. A single half-open probe tests recovery.
    */
-  private async fetchOverpass(query: string): Promise<OverpassResponse> {
+  private async fetchOverpass(query: string, deadline: AbortSignal): Promise<OverpassResponse> {
     const endpoints = this.getEligibleEndpoints()
     if (endpoints.length === 0) {
       this.logger.warn('All Overpass endpoints are cooling down or already being probed.')
@@ -176,6 +183,7 @@ export class RestStopDiscoveryService {
       const startedAt = Date.now()
 
       try {
+        if (deadline.aborted) throw new ServiceUnavailableException('Place discovery deadline reached.')
         this.enforceUpstreamLimit()
         attempts += 1
         const response = await fetch(endpoint, {
@@ -187,12 +195,16 @@ export class RestStopDiscoveryService {
             'user-agent': this.userAgent,
           },
           body: new URLSearchParams({ data: query }),
-          signal: AbortSignal.timeout(OVERPASS_TIMEOUT_MS),
+          signal: AbortSignal.any([deadline, AbortSignal.timeout(OVERPASS_TIMEOUT_MS)]),
         })
         const elapsedMs = Date.now() - startedAt
 
         if (!response.ok) {
           void response.body?.cancel().catch(() => undefined)
+          if (response.status === 429) {
+            sharedOverpassBudget.coolDown(response.headers.get('retry-after'))
+            throw new HttpException('Place discovery is being used frequently. Please wait and try again.', HttpStatus.TOO_MANY_REQUESTS)
+          }
           lastFailure = `HTTP ${response.status}`
           this.logger.warn(
             `Overpass endpoint ${endpoint} returned ${lastFailure} after ${elapsedMs} ms`,
@@ -331,18 +343,12 @@ export class RestStopDiscoveryService {
   }
 
   private enforceUpstreamLimit() {
-    const cutoff = Date.now() - 60_000
-    while (this.upstreamRequests.length && this.upstreamRequests[0] < cutoff) {
-      this.upstreamRequests.shift()
-    }
-    // Keep the shared public Overpass instance usage modest across all app users.
-    if (this.upstreamRequests.length >= 6) {
+    if (!sharedOverpassBudget.take()) {
       throw new HttpException(
         'Place discovery is being used frequently. Please wait up to a minute and try again.',
         HttpStatus.TOO_MANY_REQUESTS,
       )
     }
-    this.upstreamRequests.push(Date.now())
   }
 
   private buildQuery(request: RestStopSearchRequest) {

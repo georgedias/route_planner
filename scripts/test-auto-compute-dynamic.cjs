@@ -170,12 +170,14 @@ test('DY-020 assess-only evaluates fixed original values once even under dynamic
   const ctx=await context(r),a=await solve(ctx,{provider})
   assert.equal(a.status,'assessment');assert.equal(a.attempted,1);assert.deepEqual(a.best.candidate,ctx.preferred);assert.equal(a.applicable,false)
 })
-test('DY-021 cancellation through geographic callback discards existing incumbent and certificate',async()=>{
-  const r=fixture();r.planning.night=night();const ctx=await context(r),ac=new AbortController();let calls=0
-  // Determine exactly how many calls the preferred witness uses, then abort in next trial.
-  await verify(ctx,ctx.preferred,{provider:{...provider,inspectGeodesicSegment:()=>{calls++;return {status:'constant',zoneId:'America/Chicago'}}}})
-  let remaining=calls
-  const a=await solve(ctx,{signal:ac.signal,provider:{...provider,inspectGeodesicSegment:()=>{if(remaining--<=0)ac.abort();return {status:'constant',zoneId:'America/Chicago'}}}})
+test('DY-021 cancellation during next candidate discards existing incumbent and certificate',async()=>{
+  const r=fixture();r.planning.night=night();const ctx=await context(r),ac=new AbortController();let checks=0
+  // Measure the bounded one-candidate execution. Cancellation is injected at a
+  // signal polling point, independently of geographic cache hits or misses.
+  const one=await solve(ctx,{maxCandidates:1,provider:{...provider},signal:{get aborted(){checks++;return false}}})
+  assert.equal(one.verified,1)
+  let remaining=checks
+  const a=await solve(ctx,{provider:{...provider},signal:{get aborted(){if(remaining--<=0)ac.abort();return ac.signal.aborted}}})
   assert.equal(a.status,'cancelled');assert.equal(a.verified,1);assert.equal(a.best,null);assert.equal(a.fastest,null);assert.equal(a.bounds,null)
 })
 test('DY-022 cancellation before start and invalid budget/context fail closed',async()=>{

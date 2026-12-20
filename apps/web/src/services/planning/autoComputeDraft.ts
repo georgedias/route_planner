@@ -1,7 +1,7 @@
 /**
- * Auto-compute draft for route planning.
- * Provides helpers for device start zone, ride clock formatting, terrain effects,
- * and step pacing adjustments.
+ * Creates detached Auto Compute UI drafts and validates their planning contracts.
+ * Defaults are expressed in mph/minutes; canonical values use km/h and seconds.
+ * Preserve exact canonical values when displayed fields are left unchanged.
  */
 import type { RoutePlan, RoutePlanningConfigV1, Bounds, Strategy, NightConstraint, TerrainConfig, RestOverride, PreferenceOverride } from '../../types/route'
 import { capturePlanningSnapshot, toKilometres, minutesToSeconds } from './routeSnapshot.ts'
@@ -65,25 +65,26 @@ const number = (value:string, label:string) => {
   return Number(value)
 }
 export function createAutoComputeDraft(route:RoutePlan, deviceZone=deviceStartZone()) {
-  const snapshot=capturePlanningSnapshot({...route,planning:undefined},'auto-compute-draft')
+  // Preserve existing route validation before creating a detached draft.
+  capturePlanningSnapshot({...route,planning:undefined},'auto-compute-draft')
   const existing=route.planning
-  const speeds=snapshot.legs.filter(l=>l.lengthKm>0).map(l=>l.originalKmh)
-  const rests=snapshot.checkpoints.filter(c=>c.restEligible).map(c=>c.originalRestSec)
-  const preferred=route.averageSpeedKmh
-  // These are editable starting values, not recommended physiological limits.
-  const speed=existing?.speedBoundsKmh??{min:Math.min(preferred/2,...speeds),preferred,max:Math.max(preferred*1.5,...speeds)}
-  const rest=existing?.restBoundsSec??{min:0,preferred:rests.length?rests.reduce((a,b)=>a+b,0)/rests.length:0,max:Math.max(1800,...rests)}
+  // Editable defaults, not physiological recommendations. Use one physical
+  // value for each setting, independent of the selected display units.
+  const mph=(value:number)=>toKilometres(value,'mi')
+  const defaultNightKmh=mph(12.5)
+  const speed=existing?.speedBoundsKmh??{min:mph(10),preferred:mph(12),max:mph(15)}
+  const rest=existing?.restBoundsSec??{min:minutesToSeconds(15),preferred:minutesToSeconds(30),max:minutesToSeconds(60)}
   const display=(b:Bounds,f:(v:number)=>string):DraftBounds=>({min:f(b.min),preferred:f(b.preferred),max:f(b.max)})
   const terrain=existing?.terrain.enabled?existing.terrain:defaultTerrain
-  const nightly=existing?.night??{mode:'automatic' as const,maxKmh:preferred}
+  const nightly=existing?.night??{mode:'automatic' as const,maxKmh:defaultNightKmh}
   return {
     strategy:existing?.strategy??'balanced' as Strategy,
     speed:display(speed,v=>displaySpeed(v,route.distanceUnit)),rest:display(rest,v=>String(v/60)),
     originalSpeed:clone(speed),originalRest:clone(rest),
     buffer:String((existing?.desiredBufferSec??0)/60),originalBuffer:existing?.desiredBufferSec??0,
     zone:existing ? existing.startZoneId??'' : validPinnedZone(deviceZone)?deviceZone:'',fold:existing?.startFold??'' as ''|'earlier'|'later',
-    nightMode:nightly.mode as NightConstraint['mode'],nightSpeed:displaySpeed(nightly.mode==='disabled'?preferred:nightly.maxKmh,route.distanceUnit),
-    originalNightSpeed:nightly.mode==='disabled'?preferred:nightly.maxKmh,
+    nightMode:nightly.mode as NightConstraint['mode'],nightSpeed:displaySpeed(nightly.mode==='disabled'?defaultNightKmh:nightly.maxKmh,route.distanceUnit),
+    originalNightSpeed:nightly.mode==='disabled'?defaultNightKmh:nightly.maxKmh,
     nightStart:nightly.mode==='fixed-local'?nightly.startsAt:'22:00',nightEnd:nightly.mode==='fixed-local'?nightly.endsAt:'06:00',
     terrainEnabled:existing?.terrain.enabled??false,terrain:clone(terrain),
     speedOverrides:clone(existing?.speedOverridesByLegId??{}) as Record<string,PreferenceOverride>,

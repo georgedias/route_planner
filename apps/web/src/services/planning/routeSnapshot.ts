@@ -94,7 +94,7 @@ export function capturePlanningSnapshot(route:RoutePlan,workspaceKey:string,ackn
     const ro=config&&own(config.restOverridesByCheckpointId,c.id)?config.restOverridesByCheckpointId[c.id]:undefined
     const poi=config&&own(config.poiLinksByCheckpointId,c.id)?config.poiLinksByCheckpointId[c.id]:undefined
     if(so&&so.occurrenceKey!==lk||ro&&ro.occurrenceKey!==ck) throw new Error('Stale override occurrence; review constraints')
-    if(ro&&c.type==='finish') throw new Error('Finish dwell and window cannot be overridden')
+    if(ro&&c.type==='finish') throw new Error('Finish stop duration and time constraints cannot be overridden')
     if(ro&&!eligible&&(ro.bounds!==undefined||ro.lockedValue!==undefined||ro.allocationWeight!==undefined)) throw new Error('Checkpoint rest is not adjustable')
     if(poi?.planned&&(!eligible||poi.reconciliation!=='valid'||occurrenceKey(poi.occurrence)!==ck)) throw new Error('Planned POI association needs review')
     const lengthKm=to.distanceKm-from.distanceKm

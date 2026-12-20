@@ -1,3 +1,6 @@
+/** Moving schedule verification: exact travel time = distance / speed × 3600,
+ * nighttime/terrain caps, rounding, geographic certificate reuse and fail-closed
+ * traversal boundaries. Uses injected geography, not production qualification. */
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const input=import('../apps/web/src/services/planning/scheduleInput.ts')
@@ -32,7 +35,7 @@ const check=s=>{
     near(l.sublegs.reduce((n,x)=>n+x.toKm-x.fromKm,0),l.lengthKm,1e-8)
     near(l.sublegs.reduce((n,x)=>n+x.movingSec,0),l.movingSec,1e-8)
     for(let k=0;k<l.sublegs.length;k++){const x=l.sublegs[k];near((x.toKm-x.fromKm)/x.speedKmh*3600,x.movingSec,1e-8)
-      assert(x.endsMs>x.beginsMs)
+      assert(x.endsMs>x.beginsMs||x.endsMs===x.beginsMs&&x.movingSec>0&&x.movingSec<=.001&&x.toKm>x.fromKm)
       if(k){assert.equal(x.fromKm,l.sublegs[k-1].toKm);assert.equal(x.beginsMs,l.sublegs[k-1].endsMs)}
     }
   }
@@ -178,8 +181,52 @@ test('MV-026 360-mile synthetic traversal with 10001 points and 40 checkpoints r
   r.targetDistanceKm=579.36384;r.timeLimitMinutes=3000
   const s=await good(r);near(s.actualDistanceKm,579.36384,1e-5);assert.equal(s.legs.length,40);check(s)
 })
-test('MV-027 sub-millisecond checkpoint-to-vertex fragment fails closed rather than disappearing',async()=>{
+test('MV-027 sub-millisecond checkpoint-to-vertex fragment retains distance and duration',async()=>{
   const r=fixture(),g=(await snap).capturePlanningSnapshot(r,'w',true).geometry
   r.checkpoints[1].distanceKm=g.cumulativeKm[1]+1e-8
-  const a=await run(r);assert.equal(a.status,'unresolved');assert.equal(a.diagnostics[0].code,'time-resolution');assert.equal(a.schedule,undefined)
+  const s=await good(r);check(s);near(s.movingSec,s.actualDistanceKm/24*3600);assert(parts(s).some(x=>x.beginsMs===x.endsMs&&x.movingSec>0))
+})
+
+test('MV-028 rounded fragments preserve the automatic nighttime speed cap',async()=>{
+  const r=fixture(),g=(await snap).capturePlanningSnapshot(r,'w',true).geometry
+  r.checkpoints[1].distanceKm=g.cumulativeKm[1]+1e-8
+  r.startTime='18:00';r.planning.night={mode:'automatic',maxKmh:15}
+  const s=await good(r);check(s);near(s.movingSec,s.actualDistanceKm/15*3600)
+  assert(parts(s).some(x=>x.beginsMs===x.endsMs&&x.speedKmh===15&&x.daylight==='night'))
+})
+test('MV-029 rounded fragments preserve fixed-local geographic certification and cap',async()=>{
+  const r=fixture(),g=(await snap).capturePlanningSnapshot(r,'w',true).geometry
+  r.checkpoints[1].distanceKm=g.cumulativeKm[1]+1e-8
+  r.startTime='20:01';r.planning.night={mode:'fixed-local',startsAt:'20:00',endsAt:'06:00',maxKmh:12}
+  const s=await good(r,{provider:fixed()});check(s);near(s.movingSec,s.actualDistanceKm/12*3600)
+  assert(parts(s).some(x=>x.beginsMs===x.endsMs&&x.speedKmh===12&&x.daylight==='night'))
+})
+test('MV-030 fractional terrain boundary retains distance, duration and hard speed cap',async()=>{
+  const r=fixture(),g=(await snap).capturePlanningSnapshot(r,'w',true).geometry
+  r.checkpoints[1].distanceKm=g.cumulativeKm[1]+1e-8
+  r.elevations=[0,100,200];r.planning.terrain={...terrain(),uphillMaxKmh:18}
+  const s=await good(r);check(s);near(s.movingSec,s.actualDistanceKm/18*3600)
+  assert(parts(s).every(x=>x.speedKmh===18));assert(parts(s).some(x=>x.beginsMs===x.endsMs))
+})
+
+test('MV-031 fixed-local optimization reuses geographic certificates across candidates and minute splits',async()=>{
+  const r=fixture();r.coordinates=Array.from({length:1001},(_,i)=>[i*.001,0]);r.elevations=r.coordinates.map(()=>0)
+  r.checkpoints=[r.checkpoints[0]];r.targetDistanceKm=111.1950802335;r.timeLimitMinutes=1200
+  r.planning.night={mode:'fixed-local',startsAt:'20:00',endsAt:'06:00',maxKmh:12}
+  const i=await ready(r),m=await sim,c=m.createPreferredCandidate(i)
+  let checks=0
+  const provider={...fixed(),inspectGeodesicSegment:()=>{checks++;return {status:'constant',zoneId:'America/Chicago'}}}
+  const a=m.evaluateConstrainedSchedule(i,c,{provider});assert.equal(a.status,'evaluated');check(a.schedule)
+  assert.equal(checks,1000)
+  const b=m.evaluateConstrainedSchedule(i,{...c,nominalSpeedsKmh:Object.fromEntries(Object.keys(c.nominalSpeedsKmh).map(k=>[k,30]))},{provider})
+  assert.equal(b.status,'evaluated');check(b.schedule);assert.equal(checks,1000)
+  assert.notEqual(a.schedule.elapsedSec,b.schedule.elapsedSec)
+  let independent=0
+  const other={...fixed('America/Denver'),inspectGeodesicSegment:()=>{independent++;return {status:'constant',zoneId:'America/Denver'}}}
+  assert.equal(m.evaluateConstrainedSchedule(i,c,{provider:other}).status,'evaluated');assert.equal(independent,1000)
+})
+test('MV-032 uncertain original edges never bypass actual subarc validation',async()=>{
+  const r=fixture();r.planning.night={mode:'fixed-local',startsAt:'20:00',endsAt:'06:00',maxKmh:12};let checks=0
+  const provider={...fixed(),inspectGeodesicSegment:(a,b)=>{checks++;return a[0]===b[0]?{status:'constant',zoneId:'America/Chicago'}:{status:'boundary'}}}
+  const a=await run(r,{provider});assert.equal(a.status,'unresolved');assert.equal(a.diagnostics[0].code,'geographic-boundary');assert(checks>=3)
 })

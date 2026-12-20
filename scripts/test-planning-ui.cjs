@@ -1,19 +1,49 @@
+/**
+ * Verifies draft defaults, canonical unit conversions, and mounted planning UI.
+ * Route-specific saved configuration takes precedence over new-draft defaults.
+ */
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
 const draftModule=import('../apps/web/src/services/planning/autoComputeDraft.ts')
 const snapshotModule=import('../apps/web/src/services/planning/routeSnapshot.ts')
 const route=()=>({id:'r',name:'Fixture',source:'gpx',coordinates:[[0,0],[.01,0],[.02,0]],elevations:[0,10,20],distanceKm:2,targetDistanceKm:2,timeLimitMinutes:600,averageSpeedKmh:24,speedMode:'overall',distanceUnit:'mi',clockFormat:'12h',startDate:'2026-12-18',startTime:'07:00',checkpoints:[{id:'f',name:'Finish',type:'finish',distanceKm:2,restDurationMinutes:5},{id:'c',name:'Rest',type:'rest',distanceKm:1,averageSpeedKmh:20,restDurationMinutes:0}]})
-test('UI-001 default configuration follows route speed and automatic sunset/sunrise without modifying route',async()=>{const m=await draftModule,r=route(),before=JSON.stringify(r),d=m.createAutoComputeDraft(r),c=m.draftPlanningConfig(d,r);assert.equal(c.strategy,'balanced');assert.equal(c.night.mode,'automatic');assert.equal(c.speedBoundsKmh.preferred,24);assert.equal(c.night.maxKmh,24);assert.equal(JSON.stringify(r),before)})
-test('UI-002 physical values consistent in miles and kilometres',async()=>{const m=await draftModule,r=route(),mi=m.createAutoComputeDraft(r);mi.speed.preferred='15';const a=m.draftPlanningConfig(mi,r);r.distanceUnit='km';const km=m.createAutoComputeDraft(r);km.speed.preferred=String(15*1.609344);assert.deepEqual(a,m.draftPlanningConfig(km,r))})
+test('UI-001 new draft uses exact requested pacing defaults independent of existing route values',async()=>{
+  const m=await draftModule
+  for(const speed of [12,24,42]){
+    const r=route();r.averageSpeedKmh=speed;r.checkpoints[1].restDurationMinutes=90
+    const before=JSON.stringify(r),d=m.createAutoComputeDraft(r),c=m.draftPlanningConfig(d,r)
+    assert.deepEqual(d.speed,{min:'10',preferred:'12',max:'15'})
+    assert.deepEqual(d.rest,{min:'15',preferred:'30',max:'60'})
+    assert.equal(d.nightSpeed,'12.5')
+    assert.equal(c.strategy,'balanced');assert.equal(c.night.mode,'automatic')
+    assert.deepEqual(c.speedBoundsKmh,{min:10*1.609344,preferred:12*1.609344,max:15*1.609344})
+    assert.deepEqual(c.restBoundsSec,{min:900,preferred:1800,max:3600})
+    assert.equal(c.night.maxKmh,12.5*1.609344)
+    assert.equal(JSON.stringify(r),before)
+  }
+})
+test('UI-002 physical defaults and edited values consistent in miles and kilometres',async()=>{
+  const m=await draftModule,r=route(),mi=m.createAutoComputeDraft(r)
+  const a=m.draftPlanningConfig(mi,r)
+  r.distanceUnit='km'
+  const km=m.createAutoComputeDraft(r)
+  assert.deepEqual(km.speed,{min:'16.0934',preferred:'19.3121',max:'24.1402'})
+  assert.equal(km.nightSpeed,'20.1168')
+  assert.deepEqual(m.draftPlanningConfig(km,r),a)
+  r.distanceUnit='mi';mi.speed.preferred='14'
+  const edited=m.draftPlanningConfig(mi,r)
+  r.distanceUnit='km';km.speed.preferred=String(14*1.609344)
+  assert.deepEqual(m.draftPlanningConfig(km,r),edited)
+})
 test('UI-003 reject blank and invalid numeric values',async()=>{const m=await draftModule,r=route();for(const bad of ['',' ','Infinity','not a number','-1']){const d=m.createAutoComputeDraft(r);d.speed.min=bad;assert.throws(()=>m.draftPlanningConfig(d,r))}})
 test('UI-004 buffer and fixed nighttime validation',async()=>{const m=await draftModule,r=route(),d=m.createAutoComputeDraft(r);d.buffer='601';assert.throws(()=>m.draftPlanningConfig(d,r));d.buffer='15';d.nightMode='fixed-local';d.nightStart=d.nightEnd;assert.throws(()=>m.draftPlanningConfig(d,r));d.nightStart='22:00';assert.equal(m.draftPlanningConfig(d,r).desiredBufferSec,900)})
 test('UI-005 route mismatch requires explicit acknowledgement',async()=>{const m=await draftModule,r=route(),d=m.createAutoComputeDraft(r);assert(m.validateAutoComputeDraft(r,d).errors.some(e=>e.includes('Acknowledge')));d.acknowledgeMismatch=true;assert.deepEqual(m.validateAutoComputeDraft(r,d).errors,[])})
-test('UI-006 lock binding to captured occurrence and no route mutation',async()=>{const m=await draftModule,r=route(),d=m.createAutoComputeDraft(r),s=(await snapshotModule).capturePlanningSnapshot(r,'draft');d.speedOverrides[s.legs[0].id]={occurrenceKey:s.legs[0].occurrenceKey,lockedValue:24};d.restOverrides.c={occurrenceKey:s.checkpoints[0].occurrenceKey,lockedValue:0};const before=JSON.stringify(r);const v=m.validateAutoComputeDraft(r,d);assert.equal(v.snapshot.legs[0].fixedKmh,24);assert.equal(v.snapshot.checkpoints[0].fixedRestSec,0);assert.equal(JSON.stringify(r),before);r.checkpoints[1].distanceKm=1.1;assert.throws(()=>m.validateAutoComputeDraft(r,d),/Stale/)})
+test('UI-006 lock binding to captured occurrence and no route mutation',async()=>{const m=await draftModule,r=route();r.checkpoints[1].restDurationMinutes=15;const d=m.createAutoComputeDraft(r),s=(await snapshotModule).capturePlanningSnapshot(r,'draft');d.speedOverrides[s.legs[0].id]={occurrenceKey:s.legs[0].occurrenceKey,lockedValue:24};d.restOverrides.c={occurrenceKey:s.checkpoints[0].occurrenceKey,lockedValue:900};const before=JSON.stringify(r);const v=m.validateAutoComputeDraft(r,d);assert.equal(v.snapshot.legs[0].fixedKmh,24);assert.equal(v.snapshot.checkpoints[0].fixedRestSec,900);assert.equal(JSON.stringify(r),before);r.checkpoints[1].distanceKm=1.1;assert.throws(()=>m.validateAutoComputeDraft(r,d),/Stale/)})
 test('UI-007 window with contradictory departure constraints rejected',async()=>{const m=await draftModule,r=route(),d=m.createAutoComputeDraft(r),s=(await snapshotModule).capturePlanningSnapshot(r,'draft');d.restOverrides.c={occurrenceKey:s.checkpoints[0].occurrenceKey,window:{departureNotBefore:{localDate:'2026-12-18',localTime:'09:00',zoneId:'America/Chicago'},departureNotAfter:{localDate:'2026-12-18',localTime:'08:00',zoneId:'America/Chicago'}}};assert(m.validateAutoComputeDraft(r,d).errors.some(e=>e.includes('departure')))})
 test('UI-008 missing elevation blocks opted-in terrain; disabled produces diagnostic metrics',async()=>{const m=await draftModule,r=route();r.elevations=[null,null,null];const d=m.createAutoComputeDraft(r);d.acknowledgeMismatch=true;assert.equal(m.validateAutoComputeDraft(r,d).terrain[0].status,'disabled');d.terrainEnabled=true;assert(m.validateAutoComputeDraft(r,d).errors.some(e=>e.includes('coverage')))})
-test('UI-009 stored configuration is cloned and exact values preserved',async()=>{const m=await draftModule,r=route();r.planning=m.draftPlanningConfig(m.createAutoComputeDraft(r),r);r.planning.speedBoundsKmh.preferred=23.123456789;const d=m.createAutoComputeDraft(r);assert.deepEqual(m.draftPlanningConfig(d,r),r.planning);d.speed.preferred='12';assert.equal(r.planning.speedBoundsKmh.preferred,23.123456789)})
-test('UI-010 component and entry point wired; calculation and Apply remain disabled',()=>{const app=fs.readFileSync('apps/web/src/App.vue','utf8'),dialog=fs.readFileSync('apps/web/src/components/AutoComputeDialog.vue','utf8');assert.match(app,/<AutoComputeDialog v-if="autoComputeOpen"/);assert.match(app,/@click="autoComputeOpen = true">Auto Compute/);assert.match(dialog,/disabled>Calculate<\/button>/);assert.match(dialog,/disabled>Apply<\/button>/);assert.match(dialog,/Maximum night moving speed/);assert.match(dialog,/validateAutoComputeDraft\(route,draft.value\)/)})
+test('UI-009 stored configuration is cloned and exact values preserved',async()=>{const m=await draftModule,r=route();r.planning=m.draftPlanningConfig(m.createAutoComputeDraft(r),r);r.planning.speedBoundsKmh.preferred=23.123456789;r.planning.restBoundsSec={min:0,preferred:1234,max:9999};r.planning.night={mode:'fixed-local',maxKmh:17.123456789,startsAt:'21:00',endsAt:'05:00'};const d=m.createAutoComputeDraft(r);assert.deepEqual(m.draftPlanningConfig(d,r),r.planning);d.speed.preferred='12';assert.equal(r.planning.speedBoundsKmh.preferred,23.123456789)})
+test('UI-010 component and entry point wired; calculation available and Apply remains disabled',()=>{const app=fs.readFileSync('apps/web/src/App.vue','utf8'),dialog=fs.readFileSync('apps/web/src/components/AutoComputeDialog.vue','utf8');assert.match(app,/<AutoComputeDialog v-if="autoComputeOpen"/);assert.match(app,/@click="autoComputeOpen = true">Auto Compute/);assert.match(dialog,/:disabled="!canCalculate" @click="calculate">Calculate<\/button>/);assert.match(dialog,/disabled>Apply<\/button>/);assert.match(dialog,/Maximum night moving speed/);assert.match(dialog,/validateAutoComputeDraft\(route,draft.value\)/)})
 test('UI-011 mounted dialog validates draft, detects edits and closes without changing route',async()=>{
   const path=require('node:path'),os=require('node:os'),{pathToFileURL}=require('node:url')
   const {JSDOM}=require('jsdom'),{parse,compileScript}=require('@vue/compiler-sfc'),ts=require('typescript')
@@ -47,6 +77,7 @@ test('UI-011 mounted dialog validates draft, detects edits and closes without ch
 
     assert.match(doc.querySelector('.auto-compute-dialog').textContent,/Ride start: 2026-12-18 3:00 PM/)
     assert.equal(doc.querySelectorAll('[role=spinbutton]').length,7)
+    for(const [label,value] of [['Minimum moving speed','10'],['Preferred moving speed','12'],['Maximum moving speed','15'],['Minimum rest','15'],['Preferred rest','30'],['Maximum rest','60'],['Maximum night moving speed','12.5']])assert.equal(input(label).value,value,label)
     assert.equal(input('Start time zone').value,(await draftModule).deviceStartZone())
     button('Use route start location').click();await vue.nextTick()
     assert.equal(input('Start time zone').value,'')
@@ -206,5 +237,57 @@ test('UI-019 contextual elevation coverage messages preserve actual validation a
     if(hard)assert.match(p.message,/require complete elevation coverage/)
     if(missing===21)assert.match(p.message,/No usable elevation data/)
     assert(!p.diagnostics.some(x=>x.startsWith('Incomplete elevation:')))
+  }
+})
+
+test('UI-020 sidebar contextual help displays all four types and defaults; accessible toggle, close, Escape and count update',async()=>{
+  const path=require('node:path'),os=require('node:os'),{pathToFileURL}=require('node:url')
+  const {JSDOM}=require('jsdom'),{parse,compileScript}=require('@vue/compiler-sfc'),ts=require('typescript')
+  const root=fs.readFileSync('apps/web/src/App.vue','utf8')
+  assert.match(root,/import CheckpointHelp from '.\/components\/CheckpointHelp.vue'/)
+  assert.match(root,/<CheckpointHelp :count="checkpointRows.length" \/>\s*<div class="legend">/)
+  const dom=new JSDOM('<div id="app"></div>',{url:'http://localhost/'})
+  const globals=['window','document','Document','Element','HTMLElement','SVGElement','location']
+  const previous=Object.fromEntries(globals.map(k=>[k,global[k]]))
+  for(const k of globals)global[k]=dom.window[k]
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'erp-checkpoint-help-')),file=path.join(dir,'help.mjs')
+  let app
+  try {
+    const component=path.resolve('apps/web/src/components/CheckpointHelp.vue')
+    const {descriptor,errors}=parse(fs.readFileSync(component,'utf8'),{filename:component})
+    assert.equal(errors.length,0)
+    const script=compileScript(descriptor,{id:'checkpoint-help-test',inlineTemplate:true}).content
+    let code=ts.transpileModule(script,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText
+    code=code.replace(/from ["']vue["']/g,'from '+JSON.stringify(pathToFileURL(require.resolve('vue')).href))
+    fs.writeFileSync(file,code)
+    const vue=require('vue'),{default:Help}=await import(pathToFileURL(file).href)
+    const count=vue.ref(4)
+    app=vue.createApp({render:()=>vue.h(Help,{count:count.value})});app.mount('#app')
+    const doc=dom.window.document,button=doc.querySelector('.checkpoint-help-icon'),panel=doc.getElementById('checkpoint-types-help')
+    assert.equal(button.getAttribute('aria-controls'),panel.id)
+    assert.equal(button.getAttribute('aria-expanded'),'false')
+    assert.equal(panel.style.display,'none')
+    assert.equal(doc.querySelector('.count-pill').textContent,'4')
+    button.click();await vue.nextTick()
+    assert.equal(button.getAttribute('aria-expanded'),'true');assert.notEqual(panel.style.display,'none')
+    assert.deepEqual([...panel.querySelectorAll('dt')].map(e=>e.textContent.trim().replace(/\s+/g,' ')),[
+      'Split Default: 0 min','Rest Stop Default: 15 min','Aid Station (A) Default: 15 min','Finish Default: 0 min'])
+    assert.match(panel.textContent,/Split and Finish stop durations stay fixed/)
+    assert.match(panel.textContent,/Estimated arrival times can still change/)
+    assert.equal(panel.querySelectorAll('dt .dot[aria-hidden="true"]').length,4)
+    const close=panel.querySelector('.checkpoint-help-close')
+    close.focus();close.click();await vue.nextTick();await vue.nextTick()
+    assert.equal(panel.style.display,'none');assert.equal(doc.activeElement,button)
+    button.click();await vue.nextTick()
+    close.focus();close.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+    await vue.nextTick();await vue.nextTick()
+    assert.equal(button.getAttribute('aria-expanded'),'false');assert.equal(doc.activeElement,button)
+    button.click();await vue.nextTick();button.click();await vue.nextTick()
+    assert.equal(panel.style.display,'none')
+    count.value=5;await vue.nextTick();assert.equal(doc.querySelector('.count-pill').textContent,'5')
+  } finally {
+    app?.unmount();dom.window.close()
+    for(const k of globals){if(previous[k]===undefined)delete global[k];else global[k]=previous[k]}
+    fs.rmSync(dir,{recursive:true,force:true})
   }
 })

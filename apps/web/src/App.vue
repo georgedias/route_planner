@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { defineAsyncComponent, computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+  import CheckpointHelp from './components/CheckpointHelp.vue'
   import * as maplibregl from 'maplibre-gl'
   import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
   import type { Map as MlMap, GeoJSONSource } from 'maplibre-gl'
@@ -1474,7 +1475,7 @@
 <template>
   <div v-if="store.transactionBusy" role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#172a3b;color:white;padding:12px;text-align:center">Saving route transaction…</div>
   <div class="app-shell" :inert="store.transactionBusy || undefined">
-    <AutoComputeDialog v-if="autoComputeOpen" :route="store.route" @close="autoComputeOpen = false" />
+    <AutoComputeDialog v-if="autoComputeOpen" :route="store.route" :workspace-key="workspaceAccount ? 'rwgps:' + workspaceAccount.id : 'guest'" @close="autoComputeOpen = false" />
     <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
@@ -1887,10 +1888,7 @@
         <div v-else-if="store.error" class="upload-feedback upload-error" role="alert">
           {{ store.error }}
         </div>
-        <div class="section-title-row">
-          <div class="section-label">CHECKPOINTS</div>
-          <span class="count-pill">{{ checkpointRows.length }}</span>
-        </div>
+        <CheckpointHelp :count="checkpointRows.length" />
         <div class="legend">
           <span><i class="dot split"></i> Split</span><span><i class="dot rest"></i> Rest stop</span
           ><span><i class="dot aid_station"></i> Aid station (A)</span>

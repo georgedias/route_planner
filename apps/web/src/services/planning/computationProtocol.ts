@@ -135,10 +135,14 @@ function validWitness(v:unknown,r:Record<string,unknown>,input:ComputationInput)
     sublegCount+=l.sublegs.length;if(sublegCount>2000000)return false
     let subLast=last,subTime=0,subDistance=0
     for(const part of l.sublegs){
-      if(!record(part)||part.beginsMs!==subLast||!ints(part.endsMs)||part.endsMs<=subLast||
+      if(!record(part)||part.beginsMs!==subLast||!ints(part.endsMs)||part.endsMs<subLast||
         !nonnegative(part.movingSec)||!finite(part.speedKmh)||part.speedKmh<=0||!nonnegative(part.fromKm)||!nonnegative(part.toKm)||part.toKm<part.fromKm||
         !['day','night','uncertain'].includes(String(part.daylight)))return false
       const d=part.toKm-part.fromKm
+      // A positive sub-millisecond fragment may share a rounded timestamp,
+      // but must still account for its physical distance and exact duration.
+      if(part.endsMs===subLast&&(d<=0||part.movingSec<=0||part.movingSec>.001||
+        Math.abs(d/part.speedKmh*3600-part.movingSec)>1e-9))return false
       if(!approx(part.fromKm,dist+subDistance)||!approx((part.endsMs-part.beginsMs)/1000,part.movingSec))return false
       subDistance+=d;subLast=part.endsMs;subTime+=part.movingSec
       const kind=part.daylight==='day'?'day':part.daylight==='night'?'night':'unknown'

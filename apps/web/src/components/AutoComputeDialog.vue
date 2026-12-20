@@ -1,28 +1,44 @@
-/**
- * Auto-compute dialog for route planning.
- * Provides UI for adjusting draft settings, including terrain, pacing, and start zone.
- */
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { RoutePlan, LocalWindow, StartClock } from '../types/route'
 import { createAutoComputeDraft, draftPlanningConfig, validateAutoComputeDraft, displaySpeed, deviceStartZone, formatRideClock, stepPacingValue, terrainFactorEffect, terrainRatioPercent, terrainCoveragePresentation } from '../services/planning/autoComputeDraft'
 import { capturePlanningSnapshot } from '../services/planning/routeSnapshot'
 import { resolvePlanningStart } from '../services/planning/geographicTime'
 import { prepareRouteGeography, createGeographicAssetReader } from '../services/planning/geographicProvider'
 import { pinnedZoneNames } from '../services/planning/pinnedZoneData'
+import { AutoComputeClient, type ComputationOutcome } from '../services/planning/autoComputeClient'
+import type { ComputationInput, ComputationStage } from '../services/planning/computationProtocol'
+import { computationPhaseLabels, describeComputation, formatComputationDuration } from '../services/planning/computationPresentation'
 
-const props=defineProps<{route:RoutePlan}>()
+const props=withDefaults(defineProps<{route:RoutePlan;workspaceKey?:string}>(),{workspaceKey:'guest'})
+// A modal owns one worker client; the worker receives only a detached draft.
+const client=new AutoComputeClient()
+const initialWorkspace=props.workspaceKey
+const computing=ref(false)
+const stage=ref<ComputationStage|null>(null)
+const outcome=shallowRef<ComputationOutcome|null>(null)
+const presentation=computed(()=>outcome.value?describeComputation(outcome.value):null)
+const resultPanel=ref<HTMLElement|null>(null)
+const warningPanel=ref<HTMLElement|null>(null)
+let generation=0
+let closed=false
 const emit=defineEmits<{close:[]}>()
 const dialog=ref<HTMLDialogElement|null>(null)
-const terrainHelpOpen=ref(false)
-const terrainHelpButton=ref<HTMLButtonElement|null>(null)
-function closeTerrainHelp(){
-  terrainHelpOpen.value=false
-  terrainHelpButton.value?.focus()
+// Help is independent of the computation draft and worker lifecycle.
+type HelpSection='strategy'|'pacing'|'nighttime'|'terrain'|'checkpoint'
+const activeHelp=ref<HelpSection|null>(null)
+function toggleHelp(section:HelpSection){
+  if(activeHelp.value===section)closeHelp()
+  else activeHelp.value=section
+}
+function closeHelp(){
+  const section=activeHelp.value
+  activeHelp.value=null
+  if(section)dialog.value?.querySelector<HTMLButtonElement>('#ac-'+section+'-help-button')?.focus()
 }
 function cancelDialog(){
-  if(terrainHelpOpen.value){closeTerrainHelp();return}
-  dialog.value?.close()
+  if(activeHelp.value){closeHelp();return}
+  closeDialog()
 }
 const initial=JSON.stringify(props.route)
 const route=JSON.parse(initial) as RoutePlan
@@ -47,7 +63,7 @@ const selected=ref(snapshot?.checkpoints[0]?.id??'')
 const checkpoint=computed(()=>snapshot?.checkpoints.find(c=>c.id===selected.value))
 const leg=computed(()=>snapshot?.legs.find(l=>l.toCheckpointId===selected.value))
 const zones=pinnedZoneNames()
-const stale=computed(()=>JSON.stringify(props.route)!==initial)
+const stale=computed(()=>props.workspaceKey!==initialWorkspace||JSON.stringify(props.route)!==initial)
 const labels={min:'Minimum',preferred:'Preferred',max:'Maximum'} as const
 const fields=['min','preferred','max'] as const
 type PaceField=typeof fields[number]
@@ -76,6 +92,34 @@ const format=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:2})
 const distance=(km:number)=>format(unit==='mi'?km/1.609344:km)+' '+unit
 const duration=(s:number)=>Math.floor(s/3600)+'h '+format((s%3600)/60)+'m'
 const liveError=computed(()=>{if(!draft.value)return initialization.error;try{draftPlanningConfig(draft.value,route);return ''}catch(e){return errorText(e)}})
+const validationMessage=computed(()=>stale.value?'The active route or workspace changed. Close and reopen Auto Compute.':liveError.value||error.value)
+// Presentation only: the canonical draft validator still controls eligibility.
+const validationWarning=computed(()=>{
+  const message=validationMessage.value
+  if(message==='Invalid bounds: min <= preferred <= max required'){
+    const invalid=(b:{min:string;preferred:string;max:string},speed:boolean)=>{
+      const values=[b.min,b.preferred,b.max].map(Number)
+      return values.some(v=>!Number.isFinite(v)||(speed?v<=0:v<0))||values[0]>values[1]||values[1]>values[2]
+    }
+    const speedInvalid=!!draft.value&&invalid(draft.value.speed,true)
+    const restInvalid=!!draft.value&&invalid(draft.value.rest,false)
+    const group=speedInvalid&&!restInvalid?'moving speed':restInvalid&&!speedInvalid?'rest duration':'pacing'
+    return {title:group==='pacing'?'Invalid pacing bounds':group==='moving speed'?'Invalid moving speed bounds':'Invalid rest duration bounds',
+      detail:message,guidance:'For '+group+', the minimum must be less than or equal to the preferred value, and the preferred value must be less than or equal to the maximum. Adjust the values in Rider pacing constraints.'}
+  }
+  if(message==='Lock conflicts with bounds')return {title:message,detail:'',guidance:'Review the locked checkpoint speed or stop duration and the rider pacing minimum and maximum values. Adjust the bounds or unlock the conflicting value.'}
+  return {title:stale.value?'Route or workspace changed':'Configuration requires attention',detail:message,guidance:''}
+})
+async function revealWarning(message:string){
+  if(!message)return
+  await nextTick()
+  if(!closed&&validationMessage.value===message)
+    warningPanel.value?.scrollIntoView?.({block:'center'})
+}
+watch(validationMessage,(message,previous)=>{
+  // Avoid pulling the viewport away repeatedly while the same error persists.
+  if(message&&message!==previous)void revealWarning(message)
+},{flush:'post'})
 function lockSpeed(checked:boolean){
   if(!draft.value||!leg.value)return
   const l=leg.value,old=draft.value.speedOverrides[l.id]
@@ -104,11 +148,58 @@ function toggleWindow(key:keyof LocalWindow,checked:boolean){
   editRest({window})
 }
 let controller:AbortController|undefined
-function invalidate(){controller?.abort();controller=undefined;busy.value=false;status.value='';metrics.value=null;error.value=''}
-watch(draft,invalidate,{deep:true,flush:'sync'})
+function invalidate(){
+  generation++;controller?.abort();controller=undefined;client.invalidate()
+  computing.value=false;stage.value=null;outcome.value=null
+  busy.value=false;status.value='';metrics.value=null;error.value=''
+}
+function closeDialog(){invalidate();dialog.value?.close()}
+function onDialogClose(){closed=true;invalidate();client.dispose();emit('close')}
+const canCalculate=computed(()=>!!draft.value&&!!snapshot&&!stale.value&&!liveError.value&&!busy.value&&!computing.value&&
+  (!snapshot.distanceMismatch||!!draft.value.acknowledgeMismatch))
+function currentInput():ComputationInput {
+  if(!draft.value||stale.value)throw Error('The route or workspace changed.')
+  return {route:{...route,planning:draftPlanningConfig(draft.value,route)},workspaceKey:initialWorkspace,acknowledgeMismatch:draft.value.acknowledgeMismatch}
+}
+async function calculate(){
+  if(closed||!canCalculate.value)return
+  invalidate()
+  const revision=generation
+  computing.value=true
+  try{
+    const captured=currentInput()
+    const result=await client.run(captured,{onProgress:phase=>{if(revision===generation&&!closed)stage.value=phase}})
+    if(revision!==generation||closed||stale.value)return
+    // The client checks exact canonical input as well as result object identity.
+    if(result.previewEligible&&!client.canPreview(result,currentInput())){invalidate();return}
+    outcome.value=result
+  }catch(e){if(revision===generation&&!closed)error.value=errorText(e)}
+  finally{
+    if(revision===generation&&!closed){
+      computing.value=false;stage.value=null
+      await nextTick()
+      if(revision===generation&&!closed)resultPanel.value?.scrollIntoView?.({block:'nearest'})
+    }
+  }
+}
+function cancelCalculation(){
+  if(!computing.value)return
+  client.cancel()
+}
+function diagnosticLocation(d:{checkpointId?:string;legId?:string}){
+  const id=d.checkpointId??snapshot?.legs.find(l=>l.id===d.legId)?.toCheckpointId
+  return id?snapshot?.checkpoints.find(c=>c.id===id)?.name??id:''
+}
+const preciseBound=(seconds:number)=>seconds.toLocaleString(undefined,{maximumFractionDigits:3})+' s'
+
+watch(draft,()=>{
+  const hadComputation=computing.value||outcome.value!==null
+  invalidate()
+  if(hadComputation&&!stale.value)status.value='Configuration changed. Calculate again to establish a new result.'
+},{deep:true,flush:'sync'})
 watch(stale,invalidate,{flush:'sync'})
 async function validate(){
-  if(!draft.value||stale.value||liveError.value)return
+  if(closed||!draft.value||stale.value||liveError.value||computing.value||busy.value)return
   invalidate()
   const current=new AbortController();controller=current;busy.value=true
   try {
@@ -130,13 +221,13 @@ async function validate(){
   }catch(e){if(!current.signal.aborted)error.value=errorText(e)}
   finally{if(controller===current){controller=undefined;busy.value=false}}
 }
-onMounted(()=>dialog.value?.showModal())
-onBeforeUnmount(()=>controller?.abort())
+onMounted(()=>{dialog.value?.showModal();void revealWarning(validationMessage.value)})
+onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
 </script>
 
 <template>
-  <dialog ref="dialog" class="panel checkpoint-modal auto-compute-dialog" aria-labelledby="auto-compute-title" @close="emit('close')" @cancel.prevent="cancelDialog()">
-    <header class="modal-heading"><div><h2 id="auto-compute-title">Auto Compute</h2><p>{{ route.name }} · Configure rider pacing constraints</p></div><button class="modal-close" type="button" aria-label="Close Auto Compute" @click="dialog?.close()">×</button></header>
+  <dialog ref="dialog" class="panel checkpoint-modal auto-compute-dialog" aria-labelledby="auto-compute-title" @close="onDialogClose" @cancel.prevent="cancelDialog()">
+    <header class="modal-heading"><div><h2 id="auto-compute-title">Auto Compute</h2><p>{{ route.name }} · Configure rider pacing constraints</p></div><button class="modal-close" type="button" aria-label="Close Auto Compute" @click="closeDialog">×</button></header>
     <template v-if="draft && snapshot">
       <div class="ac-summary">
         <div><small>Actual route distance</small><strong>{{ distance(snapshot.geometry.lengthKm) }}</strong><span>Full GPS track, start to finish. Used by Auto Compute.</span></div>
@@ -148,12 +239,36 @@ onBeforeUnmount(()=>controller?.abort())
         <p>The full {{ distance(snapshot.geometry.lengthKm) }} GPS track will be used, not the {{ distance(snapshot.targetDistanceKm) }} configured target. Auto Compute cannot shorten or extend the track. Use Modify Route to add actual detours (for example, to a gas station). To align the target with the current track, synchronize it in Route configuration.</p>
         <label class="ac-check"><input type="checkbox" v-model="draft.acknowledgeMismatch"> Acknowledge and use the full route without changing the configured target.</label>
       </div>
-      <section><h3>Computation strategy</h3>
+      <section aria-labelledby="ac-strategy-heading">
+        <div class="ac-section-heading">
+          <h3 id="ac-strategy-heading">Computation strategy</h3>
+          <button id="ac-strategy-help-button" type="button" class="ac-help-icon" aria-label="Help: Computation strategy" title="Help: Computation strategy" :aria-expanded="activeHelp==='strategy'" aria-controls="ac-strategy-help" @click="toggleHelp('strategy')">?</button>
+        </div>
+        <div v-show="activeHelp==='strategy'" id="ac-strategy-help" class="ac-help-panel" role="region" aria-labelledby="ac-strategy-help-title">
+          <div class="ac-help-heading"><h4 id="ac-strategy-help-title">Choose what Auto Compute may adjust</h4><button type="button" class="ac-help-close" aria-label="Close strategy help" @click="closeHelp()">×</button></div>
+          <p><strong>Balanced speed and rest:</strong> Adjusts unlocked segment speeds and eligible rest durations together, minimizing deviations from your preferences while trying to meet the ride time limit and desired buffer.</p>
+          <p><strong>Speed only:</strong> Adjusts unlocked segment speeds while retaining existing rest durations.</p>
+          <p><strong>Rest only:</strong> Adjusts unlocked rest durations at rest stops and aid stations while retaining existing segment speeds.</p>
+          <p><strong>Assess existing plan:</strong> Evaluates your existing speeds and rest durations without optimizing or proposing changes.</p>
+          <p><strong>Desired finish buffer:</strong> Reserve this much time before the ride time limit. For example, a 30-minute buffer targets completion at least 30 minutes early. All strategies respect configured hard constraints; assessment reports whether the current plan meets them.</p>
+        </div>
         <label>Strategy<select v-model="draft.strategy"><option value="balanced">Balanced speed and rest</option><option value="speed-only">Speed only</option><option value="rest-only">Rest only</option><option value="assess-only">Assess existing plan</option></select></label>
         <p class="ac-note">{{ strategyText[draft.strategy] }}</p>
         <label>Desired finish buffer (minutes)<input v-model="draft.buffer" inputmode="decimal"></label>
       </section>
-      <section><h3>Rider pacing constraints</h3>
+      <section aria-labelledby="ac-pacing-heading">
+        <div class="ac-section-heading">
+          <h3 id="ac-pacing-heading">Rider pacing constraints</h3>
+          <button id="ac-pacing-help-button" type="button" class="ac-help-icon" aria-label="Help: Rider pacing constraints" title="Help: Rider pacing constraints" :aria-expanded="activeHelp==='pacing'" aria-controls="ac-pacing-help" @click="toggleHelp('pacing')">?</button>
+        </div>
+        <div v-show="activeHelp==='pacing'" id="ac-pacing-help" class="ac-help-panel" role="region" aria-labelledby="ac-pacing-help-title">
+          <div class="ac-help-heading"><h4 id="ac-pacing-help-title">Route-wide pacing defaults</h4><button type="button" class="ac-help-close" aria-label="Close pacing help" @click="closeHelp()">×</button></div>
+          <p><strong>Moving speed:</strong> The minimum, preferred and maximum are route-wide defaults for every riding segment (between the start and first checkpoint, between checkpoints, and to Finish). They do not require every segment to use the same speed. The optimizer may choose different speeds within these limits, subject to nighttime, terrain and checkpoint constraints.</p>
+          <p><strong>Rest duration:</strong> The minimum, preferred, and maximum apply to each eligible rest stop or aid station individually, not to the total ride rest time. <strong>Split and Finish stop durations</strong> remain fixed. Eligible adjustable rests are allocated proportionally to their preferred durations by default.</p>
+          <p><strong>Split:</strong> An intermediate checkpoint used for pacing and progress measurement. It defaults to zero minutes of stop time. Auto Compute can change its incoming segment speed and estimated arrival and departure times, subject to the selected strategy and constraints, but preserves its configured stop duration.</p>
+          <p><strong>Minimum and maximum:</strong> Hard limits. <strong>Preferred:</strong> The value the optimizer tries to preserve, not a required value. Minimum ≤ preferred ≤ maximum.</p>
+          <p><strong>Checkpoint exceptions:</strong> Lock the incoming segment speed or current eligible rest duration in Checkpoint constraints. Locks and existing fixed values must remain within applicable hard limits; conflicts are reported rather than silently relaxed. Your computation strategy determines which values may be adjusted.</p>
+        </div>
         <div v-for="kind in (['speed','rest'] as const)" :key="kind" class="ac-grid three">
           <div v-for="f in fields" :key="f" class="ac-spin-field">
             <label :for="'ac-'+kind+'-'+f">{{ labels[f] }} {{ kind==='speed'?'moving speed ('+speedUnit+')':'rest (min)' }}</label>
@@ -164,9 +279,21 @@ onBeforeUnmount(()=>controller?.abort())
             </div>
           </div>
         </div>
-        <p class="ac-note">Rest allocation: {{ draft.restAllocation==='preferred'?'proportional to preferred durations':'existing explicit weights' }}. Split and Finish dwell are fixed. Speed/rest constraints apply to the selected strategy.</p>
+        <p class="ac-note">Speed limits apply to every riding segment; rest limits apply to each eligible stop. Rest allocation: {{ draft.restAllocation==='preferred'?'proportional to preferred durations':'existing explicit weights' }}. Split and Finish stop durations are fixed. Speed/rest constraints apply to the selected strategy.</p>
       </section>
-      <section><h3>Nighttime pacing</h3>
+      <section aria-labelledby="ac-nighttime-heading">
+        <div class="ac-section-heading">
+          <h3 id="ac-nighttime-heading">Nighttime pacing</h3>
+          <button id="ac-nighttime-help-button" type="button" class="ac-help-icon" aria-label="Help: Nighttime pacing" title="Help: Nighttime pacing" :aria-expanded="activeHelp==='nighttime'" aria-controls="ac-nighttime-help" @click="toggleHelp('nighttime')">?</button>
+        </div>
+        <div v-show="activeHelp==='nighttime'" id="ac-nighttime-help" class="ac-help-panel" role="region" aria-labelledby="ac-nighttime-help-title">
+          <div class="ac-help-heading"><h4 id="ac-nighttime-help-title">How nighttime affects the calculation</h4><button type="button" class="ac-help-close" aria-label="Close nighttime help" @click="closeHelp()">×</button></div>
+          <p><strong>Automatic sunset / sunrise (default):</strong> ERP uses the ride start date and time, the route position and the computed elapsed time to determine whether the rider is moving in daylight or darkness. A single segment may contain both.</p>
+          <p><strong>Fixed local time override:</strong> Specify the local clock times when nighttime starts and ends instead of using sunset and sunrise. For example, 22:00–06:00 spans midnight; the applicable time zone follows the route position.</p>
+          <p><strong>Disabled:</strong> Do not enforce a separate nighttime moving-speed limit. Other configured constraints still apply.</p>
+          <p><strong>Maximum night moving speed:</strong> A hard upper limit during nighttime movement, in your selected distance units per hour. It does not affect rest duration directly. If the limit conflicts with a minimum speed or a fixed or locked speed, Auto Compute reports the conflict.</p>
+          <p><strong>Ride start time zone:</strong> Use the time zone where the ride begins, or choose route-start lookup. If the start time falls within a repeated daylight-saving hour, choose the earlier or later occurrence. A nonexistent local time must be corrected before computation.</p>
+        </div>
         <p class="ac-note">Ride start: <strong>{{ route.startDate }} {{ startClock }}</strong> (from Route configuration)</p>
         <div class="ac-grid"><label>Start time zone<input v-model="draft.zone" list="ac-zones" placeholder="Automatic route-start lookup" @input="draft.fold=''"></label><label>DST ambiguity resolution<select v-model="draft.fold" :disabled="!draft.zone"><option value="">Require explicit choice if ambiguous</option><option value="earlier">Earlier occurrence</option><option value="later">Later occurrence</option></select></label></div>
         <div class="ac-zone-actions">
@@ -187,12 +314,12 @@ onBeforeUnmount(()=>controller?.abort())
         <p class="ac-note" v-if="draft.nightMode==='automatic'">Night is determined from route location and elapsed time, not from the browser's clock.</p>
       </section>
       <section aria-labelledby="ac-terrain-heading">
-        <div class="ac-terrain-heading">
+        <div class="ac-section-heading">
           <h3 id="ac-terrain-heading">Elevation-aware pacing</h3>
-          <button ref="terrainHelpButton" type="button" class="ac-help-icon" aria-label="Help: Elevation-aware pacing" title="Help: Elevation-aware pacing" :aria-expanded="terrainHelpOpen" aria-controls="ac-terrain-help" @click="terrainHelpOpen=!terrainHelpOpen">?</button>
+          <button id="ac-terrain-help-button" type="button" class="ac-help-icon" aria-label="Help: Elevation-aware pacing" title="Help: Elevation-aware pacing" :aria-expanded="activeHelp==='terrain'" aria-controls="ac-terrain-help" @click="toggleHelp('terrain')">?</button>
         </div>
-        <div v-show="terrainHelpOpen" id="ac-terrain-help" class="ac-terrain-help" role="region" aria-labelledby="ac-terrain-help-title">
-          <div class="ac-help-heading"><h4 id="ac-terrain-help-title">How elevation-aware pacing works</h4><button type="button" class="ac-help-close" aria-label="Close elevation help" @click="closeTerrainHelp()">×</button></div>
+        <div v-show="activeHelp==='terrain'" id="ac-terrain-help" class="ac-help-panel" role="region" aria-labelledby="ac-terrain-help-title">
+          <div class="ac-help-heading"><h4 id="ac-terrain-help-title">How elevation-aware pacing works</h4><button type="button" class="ac-help-close" aria-label="Close elevation help" @click="closeHelp()">×</button></div>
           <p><strong>Grade thresholds:</strong> ERP calculates average rise/run over local sections of about 100 m, not the whole route. Sections above the uphill threshold are uphill; below the downhill threshold are downhill; between them (including the boundaries) is flat.</p>
           <figure class="ac-terrain-figure">
             <svg viewBox="0 0 320 150" role="img" aria-labelledby="ac-grade-diagram-title ac-grade-diagram-desc">
@@ -260,13 +387,24 @@ onBeforeUnmount(()=>controller?.abort())
           </div>
         </div>
       </section>
-      <section aria-labelledby="ac-checkpoint-heading"><h3 id="ac-checkpoint-heading">Checkpoint constraints</h3>
-        <p id="ac-checkpoint-instructions" class="ac-note">Select each checkpoint in turn and review its available constraints. Check and configure only those you want to enforce during Auto Compute.</p>
+      <section aria-labelledby="ac-checkpoint-heading">
+        <div class="ac-section-heading">
+          <h3 id="ac-checkpoint-heading">Checkpoint constraints</h3>
+          <button id="ac-checkpoint-help-button" type="button" class="ac-help-icon" aria-label="Help: Checkpoint constraints" title="Help: Checkpoint constraints" :aria-expanded="activeHelp==='checkpoint'" aria-controls="ac-checkpoint-help" @click="toggleHelp('checkpoint')">?</button>
+        </div>
+        <div v-show="activeHelp==='checkpoint'" id="ac-checkpoint-help" class="ac-help-panel" role="region" aria-labelledby="ac-checkpoint-help-title">
+          <div class="ac-help-heading"><h4 id="ac-checkpoint-help-title">Configure constraints at individual checkpoints</h4><button type="button" class="ac-help-close" aria-label="Close checkpoint help" @click="closeHelp()">×</button></div>
+          <p><strong>Lock incoming segment speed:</strong> Keeps the current speed of the segment leading to the selected checkpoint, not the following segment. The route-wide hard limits still apply.</p>
+          <p><strong>Lock current rest:</strong> Keeps the existing rest duration at an eligible rest stop or aid station. <strong>Split and Finish stop durations</strong> are already fixed.</p>
+          <p><strong>Latest arrival:</strong> Arrive no later than the specified date and local time. <strong>Earliest departure:</strong> Depart no earlier than the specified time; extra waiting is allowed only at eligible stops. <strong>Latest departure:</strong> Complete rest and leave no later than the specified time.</p>
+          <p>Set dates, local times and time zones for any enabled time constraints. Arrival and departure constraints are not available at Finish; the ride time limit and desired buffer govern overall completion.</p>
+        </div>
+        <p id="ac-checkpoint-instructions" class="ac-note">Select each checkpoint in turn and review its available constraints. Check and configure only those you want to enforce during Auto Compute. Changing the selected checkpoint retains the settings you configured for other checkpoints.</p>
         <label>Checkpoint<select v-model="selected" aria-describedby="ac-checkpoint-instructions"><option v-for="c in snapshot.checkpoints" :key="c.id" :value="c.id">{{ c.name }} · {{ distance(c.occurrence.distanceKm) }}</option></select></label>
         <template v-if="checkpoint && leg">
           <label class="ac-check"><input type="checkbox" :checked="speedOverride?.lockedValue!==undefined" :disabled="leg.lengthKm===0" @change="lockSpeed(($event.target as HTMLInputElement).checked)"> Lock incoming segment speed ({{ format(Number(displaySpeed(speedOverride?.lockedValue ?? leg.originalKmh,unit))) }} {{ speedUnit }})</label>
           <label class="ac-check" v-if="checkpoint.restEligible"><input type="checkbox" :checked="restOverride?.lockedValue!==undefined" @change="lockRest(($event.target as HTMLInputElement).checked)"> Lock current rest ({{ format((restOverride?.lockedValue ?? checkpoint.originalRestSec)/60) }} min)</label>
-          <p v-else class="ac-note">Current dwell is fixed: {{ format(checkpoint.originalRestSec/60) }} min.</p>
+          <p v-else class="ac-note">Current stop duration is fixed: {{ format(checkpoint.originalRestSec/60) }} min.</p>
           <template v-if="checkpoint.type!=='finish'"><div v-for="w in windowFields" :key="w.key" class="ac-window">
             <label class="ac-check"><input type="checkbox" :checked="!!restOverride?.window?.[w.key]" @change="toggleWindow(w.key,($event.target as HTMLInputElement).checked)">{{ w.label }}</label>
             <div v-if="restOverride?.window?.[w.key]" class="ac-grid window-grid">
@@ -278,16 +416,64 @@ onBeforeUnmount(()=>controller?.abort())
           </div></template>
         </template>
       </section>
-      <p v-if="stale" class="modal-error" role="alert">The active route changed. Close and reopen Auto Compute.</p>
-      <p v-else-if="liveError || error" class="modal-error ac-message" role="alert">{{ liveError || error }}</p>
       <p v-if="status" class="ac-status" role="status">{{ status }}</p>
-      <p class="ac-note">Configuration only. Calculate and Apply will become available after the computation and transaction services are integrated. Closing discards this draft.</p>
+      <section v-if="computing" class="ac-execution" aria-label="Computation progress" aria-busy="true">
+        <h3>Calculating pacing plan</h3>
+        <div class="ac-progress" role="status"><span class="ac-spinner" aria-hidden="true"></span>{{ stage?computationPhaseLabels[stage]:'Starting background computation' }}</div>
+        <progress aria-label="Computation in progress"></progress>
+        <p class="ac-note">Progress is phase-based. You can cancel or edit constraints to stop this calculation.</p>
+      </section>
+      <section v-if="presentation" ref="resultPanel" class="ac-result" :class="'ac-result-'+presentation.severity" aria-labelledby="ac-result-heading">
+        <h3 id="ac-result-heading" role="status">{{ presentation.title }}</h3>
+        <p>{{ presentation.detail }}</p>
+        <template v-if="presentation.computed">
+          <p class="ac-note">{{ presentation.computed.engine==='static'?'Static':'Time-dependent' }} optimization · {{ presentation.computed.startZoneId }} · {{ presentation.computed.optimization.attempted }} candidates attempted<span v-if="presentation.computed.strategy!=='assess-only'"> · {{ presentation.computed.optimization.verified }} meeting both time objectives</span></p>
+          <p v-if="presentation.computed.optimization.exhausted" class="ac-note">Search budget reached. Unexamined candidates are not ruled out.</p>
+          <div v-if="presentation.witness" class="ac-witness">
+            <h4>{{ presentation.witnessLabel }}</h4>
+            <dl class="ac-result-grid">
+              <div><dt>Total elapsed time</dt><dd>{{ formatComputationDuration(presentation.witness.schedule.elapsedSec) }}</dd></div>
+              <div><dt>Moving time</dt><dd>{{ formatComputationDuration(presentation.witness.schedule.movingSec) }}</dd></div>
+              <div><dt>Rest duration</dt><dd>{{ formatComputationDuration(presentation.witness.schedule.restSec) }}</dd></div>
+              <div><dt>Additional waiting</dt><dd>{{ formatComputationDuration(presentation.witness.schedule.waitSec) }}</dd></div>
+              <div :class="presentation.witness.schedule.targetMet?'ac-time-met':'ac-time-missed'"><dt>{{ presentation.witness.schedule.targetMet?'Time remaining at completion':'Time limit exceeded by' }}</dt><dd>{{ formatComputationDuration(Math.abs(presentation.witness.schedule.remainingSec)) }}</dd></div>
+              <div :class="presentation.witness.schedule.desiredBufferMet?'ac-time-met':presentation.witness.schedule.targetMet?'ac-buffer-short':'ac-time-missed'"><dt>Desired finish buffer</dt><dd>{{ presentation.witness.schedule.desiredBufferMet?'Met':'Short by '+formatComputationDuration(presentation.witness.schedule.bufferShortfallSec) }}</dd></div>
+            </dl>
+            <p class="ac-note">Elapsed time includes all rest and waiting, including the configured Finish stop duration.</p>
+          </div>
+          <div v-if="presentation.computed.optimization.bounds" class="ac-bounds">
+            <h4>Minimum-duration evidence</h4>
+            <p class="ac-note">Bounds concern the fastest possible schedule under the modeled constraints, not the preference-ranked proposal. A verified upper bound need not meet the time objectives.</p>
+            <dl class="ac-result-grid">
+              <div><dt>Proven lower bound (approx.)</dt><dd>{{ formatComputationDuration(presentation.computed.optimization.bounds.lowerSec) }}</dd><small>{{ preciseBound(presentation.computed.optimization.bounds.lowerSec) }}</small></div>
+              <div><dt>Verified upper bound (approx.)</dt><dd>{{ presentation.computed.optimization.bounds.upperSec===null?'Not established':formatComputationDuration(presentation.computed.optimization.bounds.upperSec) }}</dd><small v-if="presentation.computed.optimization.bounds.upperSec!==null">{{ preciseBound(presentation.computed.optimization.bounds.upperSec) }}</small></div>
+            </dl>
+            <p class="ac-note" v-if="presentation.computed.optimization.bounds.minimumStatus==='certified-within-tolerance'">Minimum established within {{ presentation.computed.optimization.bounds.toleranceSec }} seconds for this model.</p>
+            <p class="ac-note" v-else-if="presentation.computed.optimization.bounds.gapSec!==null">Bound gap: {{ preciseBound(presentation.computed.optimization.bounds.gapSec) }}. Exact minimum is not established.</p>
+            <p class="ac-note" v-else>No verified upper bound. Exact minimum is not established.</p>
+          </div>
+        </template>
+        <details v-if="presentation.diagnostics.length" class="ac-diagnostics" :open="presentation.severity==='warning'">
+          <summary>Diagnostics ({{ presentation.diagnostics.length }})</summary>
+          <p v-if="presentation.computed" class="ac-note">Includes observations from examined candidates, not necessarily the selected schedule.</p>
+          <p v-if="presentation.computed?.optimization.status==='unknown' && presentation.diagnostics.some(d=>d.code==='night-cap'||d.code==='night-cap-uncertain')" class="ac-note">A locked or minimum moving speed can conflict with the maximum nighttime speed if a segment is ridden at night. Review the indicated checkpoints and compare the locked and minimum speeds with the nighttime maximum. Changing rest or earlier speeds can also change when a segment is ridden. The search has not proved that every possible schedule violates these constraints.</p>
+          <ul><li v-for="(d,i) in presentation.diagnostics.slice(0,50)" :key="i"><strong v-if="diagnosticLocation(d)">{{ diagnosticLocation(d) }}: </strong>{{ d.message }}</li></ul>
+          <p v-if="presentation.diagnostics.length>50" class="ac-note">Showing the first 50 diagnostics.</p>
+        </details>
+      </section>
     </template>
-    <p v-else class="modal-error" role="alert">{{ error }}</p>
+    <div v-if="validationMessage" ref="warningPanel" class="ac-warning ac-message" role="alert">
+      <div class="ac-warning-heading"><span aria-hidden="true">⚠</span><strong>{{ validationWarning.title }}</strong></div>
+      <p v-if="validationWarning.detail">{{ validationWarning.detail }}</p>
+      <p v-if="validationWarning.guidance">{{ validationWarning.guidance }}</p>
+    </div>
+    <p v-if="draft && snapshot" class="ac-note">Calculations are read-only. Apply is not available yet. Editing the draft or closing the dialog discards the current result.</p>
     <footer class="modal-actions ac-actions">
-      <button type="button" class="primary-btn" :disabled="!draft || !!liveError || stale || busy" @click="validate">{{ busy?'Validating…':'Validate configuration' }}</button>
-      <button type="button" class="secondary-btn" disabled>Calculate</button><button type="button" class="secondary-btn" disabled>Apply</button>
-      <button type="button" class="secondary-btn" @click="dialog?.close()">Close</button>
+      <button type="button" class="primary-btn" :disabled="!draft || !!liveError || stale || busy || computing" @click="validate">{{ busy?'Validating…':'Validate configuration' }}</button>
+      <button v-if="computing" type="button" class="danger-btn" @click="cancelCalculation">Cancel computation</button>
+      <button v-else type="button" class="primary-btn" :disabled="!canCalculate" @click="calculate">Calculate</button>
+      <button type="button" class="secondary-btn" disabled>Apply</button>
+      <button type="button" class="secondary-btn" @click="closeDialog">Close</button>
     </footer>
   </dialog>
 </template>
@@ -319,17 +505,17 @@ label input:not([type=checkbox]),label select{display:block;width:100%;min-width
 .ac-check{display:flex;align-items:center;gap:9px;margin:9px 0;line-height:1.4}
 .ac-check input{width:auto;margin:0;accent-color:#43d99b;flex-shrink:0}
 .ac-warning{color:#ffcf91;background:#403328;border:1px solid #87663e;padding:10px;border-radius:6px}
-.ac-terrain-heading{display:flex;align-items:center;gap:8px;margin:0 0 10px}
-.ac-terrain-heading h3{margin:0}
+.ac-section-heading{display:flex;align-items:center;gap:8px;margin:0 0 10px}
+.ac-section-heading h3{margin:0}
 .ac-help-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border-radius:50%;border:1px solid #6485a4;color:#dcecff;background:#20374b;font-size:14px;font-weight:700;cursor:pointer;flex-shrink:0}
 .ac-help-icon:hover,.ac-help-icon[aria-expanded=true]{background:#304d65;border-color:#8db5d3}
 .ac-help-icon:focus-visible,.ac-help-close:focus-visible{outline:2px solid #43d99b;outline-offset:2px}
-.ac-terrain-help{background:#122b3d;border:1px solid #3c596e;border-radius:8px;padding:12px;margin:0 0 12px;color:#d0dfed;font-size:12px;line-height:1.5}
+.ac-help-panel{background:#122b3d;border:1px solid #3c596e;border-radius:8px;padding:12px;margin:0 0 12px;color:#d0dfed;font-size:12px;line-height:1.5}
 .ac-help-heading{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .ac-help-heading h4{font-size:13px;color:#e8eef6;margin:0}
 .ac-help-close{width:26px;height:26px;flex-shrink:0;padding:0;border:1px solid #516b81;border-radius:5px;background:#20374b;color:#e8eef6;font-size:19px;cursor:pointer}
-.ac-terrain-help p{margin:9px 0}
-.ac-terrain-help p:last-child{margin-bottom:0}
+.ac-help-panel p{margin:9px 0}
+.ac-help-panel p:last-child{margin-bottom:0}
 .ac-terrain-figure{margin:10px 0;background:#0d1e2d;border:1px solid #355065;border-radius:6px;padding:8px}
 .ac-terrain-figure svg{display:block;width:100%;max-width:430px;height:auto;margin:0 auto}
 .ac-terrain-figure figcaption,.ac-help-note{color:#a6b9cc;font-size:11px;line-height:1.45}
@@ -343,9 +529,35 @@ label input:not([type=checkbox]),label select{display:block;width:100%;min-width
 .ac-terrain .ac-terrain-warning{border-left:3px solid #f2ad68}
 .ac-terrain .ac-terrain-blocked{border-left:3px solid #f28a8a}
 .ac-window{padding:4px 0}
-.ac-message{white-space:pre-line}
+.ac-message{white-space:pre-line;padding:12px;line-height:1.5;font-size:13px;overflow-wrap:anywhere;margin:12px 0}
+.ac-warning-heading{display:flex;align-items:center;gap:8px;font-size:14px;line-height:1.4}
+.ac-warning-heading span{font-size:16px;line-height:1;flex-shrink:0}
+.ac-message p{margin:8px 0 0;color:inherit;font-size:12px;line-height:1.5}
 .ac-status{color:#abefcd;background:#163c33;border:1px solid #3c8064;padding:10px;font-size:12px;border-radius:6px}
+.ac-execution,.ac-result{padding:12px;border:1px solid #46627a;border-radius:8px;background:#10283b;font-size:13px;line-height:1.5}
+.ac-result-success{border-color:#3c8064}.ac-result-warning{border-color:#87663e}
+.ac-result-success h3{color:#abefcd}.ac-result-warning h3{color:#ffcf91}
+.ac-result p{margin:6px 0}
+.ac-progress{display:flex;align-items:center;gap:8px;color:#dcecff}
+.ac-spinner{width:15px;height:15px;border:2px solid #526d85;border-top-color:#43d99b;border-radius:50%;animation:ac-spin .8s linear infinite}
+@keyframes ac-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.ac-spinner{animation:none}}
+.ac-execution progress{width:100%;height:8px;accent-color:#43d99b;margin:8px 0}
+.ac-witness,.ac-bounds{margin-top:12px;padding-top:10px;border-top:1px solid #30465b}
+.ac-result h4{margin:0 0 8px;font-size:13px;color:#dcecff}
+.ac-result-grid{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ac-result-grid div{min-width:0;padding:8px;border:1px solid #30465b;border-radius:6px;background:#132335}
+.ac-result-grid div.ac-time-met{background:#183a30;border-color:#3c8064;color:#abefcd}
+.ac-result-grid div.ac-buffer-short{background:#403328;border-color:#87663e;color:#ffcf91}
+.ac-result-grid div.ac-time-missed{background:#422a30;border-color:#a9545d;color:#ffb4bd}
+.ac-result-grid div.ac-time-met dt,.ac-result-grid div.ac-buffer-short dt,.ac-result-grid div.ac-time-missed dt{color:inherit}
+.ac-result-grid dt,.ac-result-grid small{font-size:11px;color:#afc1d2}
+.ac-result-grid dd{margin:3px 0;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ac-diagnostics{margin-top:12px;border-top:1px solid #30465b;padding-top:8px}
+.ac-diagnostics summary{cursor:pointer;color:#dcecff;font-weight:600}
+.ac-diagnostics ul{padding-left:20px;max-height:220px;overflow:auto;overflow-wrap:anywhere}
+.ac-diagnostics li{margin:5px 0}
 .ac-actions{flex-wrap:wrap;position:sticky;bottom:-24px;background:#132335;padding-bottom:12px}
 button:disabled{cursor:not-allowed;opacity:.5}
-@media(max-width:520px){.ac-summary{grid-template-columns:1fr}.ac-summary strong{font-size:14px}.ac-summary div{padding:8px}.ac-grid,.ac-grid.three{grid-template-columns:1fr}.ac-actions{bottom:-18px}}
+@media(max-width:520px){.ac-summary{grid-template-columns:1fr}.ac-summary strong{font-size:14px}.ac-summary div{padding:8px}.ac-grid,.ac-grid.three,.ac-result-grid{grid-template-columns:1fr}.ac-actions{bottom:-18px}}
 </style>

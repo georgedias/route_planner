@@ -244,3 +244,23 @@ test('WC-034 termination exception does not prevent cancellation settlement',asy
   const f=fakeFactory(),c=await client(f.create),p=c.run(fixture());f.workers[0].terminate=()=>{throw Error('termination')}
   c.cancel();assert.equal((await p).status,'cancelled')
 })
+test('WC-035 real worker accepts positive sub-millisecond checkpoint fragment',async()=>{
+  const [p,,,snap]=await imports,i=fixture()
+  const g=snap.createGeometrySnapshot(i.route)
+  i.route.checkpoints[1].distanceKm=g.cumulativeKm[1]+1e-8
+  const c=await client(nodeFactory)
+  try{
+    const a=await c.run(i)
+    assert.equal(a.status,'result',JSON.stringify(a))
+    assert(a.previewEligible)
+    const parts=a.report.optimization.best.schedule.legs.flatMap(l=>l.sublegs)
+    const tiny=parts.find(x=>x.beginsMs===x.endsMs)
+    assert(tiny&&tiny.movingSec>0&&tiny.movingSec<=.001&&tiny.toKm>tiny.fromKm)
+    assert(p.validComputationReport(a.report,i))
+    for(const change of [x=>x.movingSec=0,x=>x.movingSec=.002,x=>x.toKm=x.fromKm]){
+      const r=structuredClone(a.report)
+      change(r.optimization.best.schedule.legs.flatMap(l=>l.sublegs).find(x=>x.beginsMs===x.endsMs))
+      assert(!p.validComputationReport(r,i))
+    }
+  }finally{c.dispose()}
+})

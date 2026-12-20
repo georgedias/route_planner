@@ -68,6 +68,8 @@ export function createAutoComputeDraft(route:RoutePlan, deviceZone=deviceStartZo
   // Preserve existing route validation before creating a detached draft.
   capturePlanningSnapshot({...route,planning:undefined},'auto-compute-draft')
   const existing=route.planning
+  if(route.appliedSchedule!==undefined&&route.appliedSchedule?.schemaVersion!==1)throw Error('Unsupported applied schedule version. Preserve the route before updating its planning data.')
+  if(existing!==undefined)assertPlanningConfig(existing,minutesToSeconds(route.timeLimitMinutes))
   // Editable defaults, not physiological recommendations. Use one physical
   // value for each setting, independent of the selected display units.
   const mph=(value:number)=>toKilometres(value,'mi')

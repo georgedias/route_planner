@@ -1,4 +1,4 @@
-import type { RoutePlanningConfigV1 } from './planning'
+import type { RoutePlanningConfigV1, AppliedScheduleV1 } from './planning'
 
 /** GeoJSON position in [longitude, latitude] order. */
 export type Position = [number, number]
@@ -50,4 +50,5 @@ export interface RoutePlan {
   clockFormat: ClockFormat
   /** Optional route-scoped planning configuration; absent on legacy routes. */
   planning?: RoutePlanningConfigV1
+  appliedSchedule?: AppliedScheduleV1
 }

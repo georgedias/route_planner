@@ -5,7 +5,7 @@ const ts = createRequire(path.join(__dirname, '../apps/web/package.json'))('type
 exports.loadTs = function (filename) {
   const previous = require.extensions['.ts']
   require.extensions['.ts'] = (module, file) => {
-    const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+    const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText
     module._compile(js, file)
   }
   try { return require(filename) } finally {

@@ -8,13 +8,18 @@ import { prepareRouteGeography, createGeographicAssetReader } from '../services/
 import { pinnedZoneNames } from '../services/planning/pinnedZoneData'
 import { AutoComputeClient, type ComputationOutcome } from '../services/planning/autoComputeClient'
 import type { ComputationInput, ComputationStage } from '../services/planning/computationProtocol'
+import { preparePlanningApplication, type PlanningApplication } from '../services/planning/planningApplication'
 import { computationPhaseLabels, describeComputation, formatComputationDuration } from '../services/planning/computationPresentation'
 
-const props=withDefaults(defineProps<{route:RoutePlan;workspaceKey?:string}>(),{workspaceKey:'guest'})
+import { compareComputation, signedDuration, comparisonClock, manualComparisonClock } from '../services/planning/computationComparison'
+
+const props=withDefaults(defineProps<{route:RoutePlan;workspaceKey?:string;applyPlan?:(application:PlanningApplication)=>Promise<void>}>(),{workspaceKey:'guest'})
 // A modal owns one worker client; the worker receives only a detached draft.
 const client=new AutoComputeClient()
 const initialWorkspace=props.workspaceKey
 const computing=ref(false)
+const applying=ref(false)
+const confirmSplit=ref(false)
 const stage=ref<ComputationStage|null>(null)
 const outcome=shallowRef<ComputationOutcome|null>(null)
 const presentation=computed(()=>outcome.value?describeComputation(outcome.value):null)
@@ -37,11 +42,19 @@ function closeHelp(){
   if(section)dialog.value?.querySelector<HTMLButtonElement>('#ac-'+section+'-help-button')?.focus()
 }
 function cancelDialog(){
+  if(applying.value)return
   if(activeHelp.value){closeHelp();return}
   closeDialog()
 }
 const initial=JSON.stringify(props.route)
 const route=JSON.parse(initial) as RoutePlan
+const comparison=computed(()=>presentation.value?.witness?compareComputation(route,presentation.value.witness.schedule):null)
+const comparisonPage=ref(0)
+const pageSize=20
+const comparisonRows=computed(()=>comparison.value?.comparisons.slice(comparisonPage.value*pageSize,(comparisonPage.value+1)*pageSize)??[])
+watch(comparison,()=>{comparisonPage.value=0})
+const timeMetrics=[{key:'movingSec',label:'Moving time'},{key:'restSec',label:'Rest duration'},{key:'waitSec',label:'Additional waiting'},{key:'stoppedSec',label:'Total stopped time'},{key:'elapsedSec',label:'Total elapsed time'},{key:'remainingSec',label:'Time remaining (signed)'}] as const
+const barLabels={day:'Daylight riding',night:'Nighttime riding',moving:'Moving (unclassified)',rest:'Rest',waiting:'Waiting',remaining:'Remaining'} as const
 const unit=route.distanceUnit
 const speedUnit=unit==='mi'?'mph':'km/h'
 const localZone=deviceStartZone()
@@ -90,6 +103,13 @@ const windowFields=[{key:'arrivalNotAfter',label:'Latest arrival'},{key:'departu
 const strategyText={balanced:'Adjust speed and rest to preserve preferences while targeting the desired buffer.','speed-only':'Adjust moving speed; retain existing rest durations.','rest-only':'Adjust rest duration; retain existing nominal moving speeds.','assess-only':'Assess the existing plan without changing speed or rest.'}
 const format=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:2})
 const distance=(km:number)=>format(unit==='mi'?km/1.609344:km)+' '+unit
+const compareSpeed=(n:number|null)=>n===null?'—':format(Number(displaySpeed(n,unit)))+' '+speedUnit
+const compareClock=(ms:number)=>comparisonClock(ms,presentation.value?.computed?.startZoneId??'',route.clockFormat)
+const originalClock=(seconds:number)=>comparison.value?.originalStartMs!=null&&comparison.value.originalZone
+  ?comparisonClock(comparison.value.originalStartMs+Math.round(seconds*1000),comparison.value.originalZone,route.clockFormat)
+  :manualComparisonClock(route,seconds)
+const changeText=(a:number,b:number)=>Math.abs(a-b)<.000001?'Unchanged':'Changed'
+const signedTime=(s:number)=>s<0?'−'+formatComputationDuration(-s):formatComputationDuration(s)
 const duration=(s:number)=>Math.floor(s/3600)+'h '+format((s%3600)/60)+'m'
 const liveError=computed(()=>{if(!draft.value)return initialization.error;try{draftPlanningConfig(draft.value,route);return ''}catch(e){return errorText(e)}})
 const validationMessage=computed(()=>stale.value?'The active route or workspace changed. Close and reopen Auto Compute.':liveError.value||error.value)
@@ -149,17 +169,28 @@ function toggleWindow(key:keyof LocalWindow,checked:boolean){
 }
 let controller:AbortController|undefined
 function invalidate(){
-  generation++;controller?.abort();controller=undefined;client.invalidate()
+  confirmSplit.value=false;generation++;controller?.abort();controller=undefined;client.invalidate()
   computing.value=false;stage.value=null;outcome.value=null
   busy.value=false;status.value='';metrics.value=null;error.value=''
 }
-function closeDialog(){invalidate();dialog.value?.close()}
+function closeDialog(){if(applying.value)return;invalidate();dialog.value?.close()}
 function onDialogClose(){closed=true;invalidate();client.dispose();emit('close')}
-const canCalculate=computed(()=>!!draft.value&&!!snapshot&&!stale.value&&!liveError.value&&!busy.value&&!computing.value&&
+const canCalculate=computed(()=>!!draft.value&&!!snapshot&&!stale.value&&!liveError.value&&!busy.value&&!computing.value&&!applying.value&&
   (!snapshot.distanceMismatch||!!draft.value.acknowledgeMismatch))
 function currentInput():ComputationInput {
   if(!draft.value||stale.value)throw Error('The route or workspace changed.')
   return {route:{...route,planning:draftPlanningConfig(draft.value,route)},workspaceKey:initialWorkspace,acknowledgeMismatch:draft.value.acknowledgeMismatch}
+}
+const canApply=computed(()=>!!props.applyPlan&&!applying.value&&!computing.value&&!busy.value&&!stale.value&&
+  !liveError.value&&!!outcome.value?.previewEligible&&(route.speedMode==='split'||confirmSplit.value))
+async function applyPlan(){
+  if(!canApply.value||!outcome.value||!props.applyPlan)return
+  applying.value=true
+  try{
+    const application=preparePlanningApplication(client,outcome.value,currentInput(),route,confirmSplit.value)
+    await props.applyPlan(application)
+    applying.value=false;closeDialog()
+  }catch(e){applying.value=false;error.value=errorText(e);void revealWarning(error.value)}
 }
 async function calculate(){
   if(closed||!canCalculate.value)return
@@ -199,7 +230,7 @@ watch(draft,()=>{
 },{deep:true,flush:'sync'})
 watch(stale,invalidate,{flush:'sync'})
 async function validate(){
-  if(closed||!draft.value||stale.value||liveError.value||computing.value||busy.value)return
+  if(closed||!draft.value||stale.value||liveError.value||computing.value||busy.value||applying.value)return
   invalidate()
   const current=new AbortController();controller=current;busy.value=true
   try {
@@ -228,7 +259,7 @@ onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
 <template>
   <dialog ref="dialog" class="panel checkpoint-modal auto-compute-dialog" aria-labelledby="auto-compute-title" @close="onDialogClose" @cancel.prevent="cancelDialog()">
     <header class="modal-heading"><div><h2 id="auto-compute-title">Auto Compute</h2><p>{{ route.name }} · Configure rider pacing constraints</p></div><button class="modal-close" type="button" aria-label="Close Auto Compute" @click="closeDialog">×</button></header>
-    <template v-if="draft && snapshot">
+    <fieldset v-if="draft && snapshot" class="ac-fields" :disabled="applying">
       <div class="ac-summary">
         <div><small>Actual route distance</small><strong>{{ distance(snapshot.geometry.lengthKm) }}</strong><span>Full GPS track, start to finish. Used by Auto Compute.</span></div>
         <div><small>Configured target distance</small><strong>{{ distance(snapshot.targetDistanceKm) }}</strong><span>Distance set in Route configuration. Normally matches the current track, including applied detours.</span></div>
@@ -440,6 +471,59 @@ onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
               <div :class="presentation.witness.schedule.desiredBufferMet?'ac-time-met':presentation.witness.schedule.targetMet?'ac-buffer-short':'ac-time-missed'"><dt>Desired finish buffer</dt><dd>{{ presentation.witness.schedule.desiredBufferMet?'Met':'Short by '+formatComputationDuration(presentation.witness.schedule.bufferShortfallSec) }}</dd></div>
             </dl>
             <p class="ac-note">Elapsed time includes all rest and waiting, including the configured Finish stop duration.</p>
+            <div v-if="comparison" class="ac-comparison">
+              <h4>Compare time distribution</h4>
+              <p class="ac-note">Original: {{ comparison.originalKind==='verified'?'previously applied verified schedule':'manual planner estimate (not evaluated against these constraints)' }}. {{ presentation.witnessLabel }}: evaluated for the full GPS track. Both use the same ride time limit. <template v-if="comparison.originalKind==='manual'">Original manual times use the existing civil-clock estimate, without DST adjustment.</template><template v-else>Original clock zone: {{ comparison.originalZone }}.</template></p>
+              <p v-if="comparison.originalKind==='manual'&&snapshot.distanceMismatch" class="ac-note">The original estimate uses the existing checkpoint distances, including the configured Finish distance. Its timing difference may therefore include the target/track mismatch, not just pacing changes.</p>
+              <p v-if="comparison.extraDistanceKm>0.001" class="ac-note">The original estimate includes {{ distance(comparison.extraDistanceKm) }} beyond its last checkpoint at overall speed.</p>
+              <div class="ac-chart" aria-label="Time distribution comparison">
+                <div v-for="item in [{label:'Original',times:comparison.original,parts:comparison.originalBar},{label:presentation.witnessLabel,times:comparison.result,parts:comparison.resultBar}]" :key="item.label" class="ac-chart-row">
+                  <div class="ac-chart-label"><strong>{{ item.label }}</strong><span>· Elapsed: {{ formatComputationDuration(item.times.elapsedSec) }}</span></div>
+                  <div class="ac-chart-track" aria-hidden="true">
+                    <span v-for="part in item.parts" :key="part.kind" :class="'ac-bar-'+part.kind" :style="{width:part.percent+'%'}"></span>
+                    <span class="ac-limit-marker" :style="{left:comparison.limitPercent+'%'}"></span>
+                  </div>
+                  <div class="ac-chart-label"><span>{{ item.times.remainingSec>=0?'Remaining':'Over limit' }}: <strong :class="item.times.remainingSec<0?'ac-overrun':'ac-slack'">{{ formatComputationDuration(Math.abs(item.times.remainingSec)) }}</strong></span></div>
+                </div>
+                <div class="ac-chart-legend"><span v-for="(label,kind) in barLabels" :key="kind"><i :class="'ac-bar-'+kind"></i>{{ label }}</span><span><i class="ac-limit-key"></i>Time limit: {{ formatComputationDuration(comparison.limit) }}</span></div>
+              </div>
+              <div class="ac-table-scroll" tabindex="0" role="region" aria-label="Timing comparison">
+                <table class="ac-comparison-table">
+                  <thead><tr><th scope="col">Measure</th><th scope="col">Original</th><th scope="col">Result</th><th scope="col">Change</th></tr></thead>
+                  <tbody><tr v-for="metric in timeMetrics" :key="metric.key">
+                    <th scope="row">{{ metric.label }}</th><td>{{ signedTime(comparison.original[metric.key]) }}</td><td>{{ signedTime(comparison.result[metric.key]) }}</td><td>{{ signedDuration(comparison.result[metric.key]-comparison.original[metric.key]) }}</td>
+                  </tr><tr><th scope="row">Completion time</th><td>{{ originalClock(comparison.original.elapsedSec) }}</td><td>{{ compareClock(presentation.witness.schedule.completionMs) }}</td><td>—</td></tr></tbody>
+                </table>
+              </div>
+              <h4 class="ac-detail-heading">Daylight and nighttime riding</h4>
+              <p class="ac-note">Distance and moving time only; unknown/uncertain intervals are not counted as daylight. Original day/night totals are not available from the current saved schedule. <template v-if="draft">Day maximum: {{ draft.speed.max }} {{ speedUnit }}; <template v-if="draft.nightMode!=='disabled'">night maximum: {{ draft.nightSpeed }} {{ speedUnit }}.</template><template v-else>night pacing disabled.</template></template></p>
+              <div class="ac-table-scroll" tabindex="0" role="region" aria-label="Daylight and nighttime breakdown">
+                <table class="ac-comparison-table">
+                  <thead><tr><th scope="col">Condition</th><th scope="col">Distance</th><th scope="col">Moving time</th></tr></thead>
+                  <tbody>
+                    <tr><th scope="row">Daylight</th><td>{{ distance(presentation.witness.schedule.daylight.dayKm) }}</td><td>{{ formatComputationDuration(presentation.witness.schedule.daylight.dayMovingSec) }}</td></tr>
+                    <tr><th scope="row">Nighttime</th><td>{{ distance(presentation.witness.schedule.daylight.nightKm) }}</td><td>{{ formatComputationDuration(presentation.witness.schedule.daylight.nightMovingSec) }}</td></tr>
+                    <tr><th scope="row">Unknown / uncertain</th><td>{{ distance(presentation.witness.schedule.daylight.unknownKm) }}</td><td>{{ formatComputationDuration(presentation.witness.schedule.daylight.unknownMovingSec) }}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <details class="ac-checkpoint-review">
+                <summary>Checkpoint comparison ({{ comparison.comparisons.length }})</summary>
+                <p class="ac-note">Each row describes the incoming riding segment and stop at its destination. Nominal speed is the setting; effective speed includes modeled terrain and nighttime adjustments. Result clock times use the ride start time zone ({{ presentation.computed.startZoneId }}), not each checkpoint’s local time. Completion includes the Finish stop.</p>
+                <div class="ac-table-scroll" tabindex="0" role="region" aria-label="Checkpoint pacing comparison">
+                  <table class="ac-comparison-table ac-checkpoint-table">
+                    <thead><tr><th scope="col">Checkpoint / segment</th><th scope="col">Original</th><th scope="col">Result</th></tr></thead>
+                    <tbody><tr v-for="row in comparisonRows" :key="row.checkpointId">
+                      <th scope="row">{{ row.name }}<small>{{ distance(row.lengthKm) }} result segment</small></th>
+                      <td v-if="row.original"><span>Nominal: {{ compareSpeed(row.original.nominalKmh) }}</span><span>{{ comparison.originalKind==='verified'?'Effective':'Estimated' }}: {{ compareSpeed(row.original.effectiveKmh) }}</span><span>Moving: {{ formatComputationDuration(row.original.movingSec) }}</span><span>Rest: {{ formatComputationDuration(row.original.restSec) }}</span><span>Wait: {{ formatComputationDuration(row.original.waitSec) }}</span><span>Arrival: {{ originalClock(row.original.arrivalElapsedSec) }}</span><span>Departure: {{ originalClock(row.original.departureElapsedSec) }}</span></td>
+                      <td v-else>Unavailable</td>
+                      <td><span>Nominal: {{ compareSpeed(row.result.nominalKmh) }}<template v-if="row.result.locked"> (fixed)</template><small v-if="row.original"> · {{ changeText(row.original.nominalKmh,row.result.nominalKmh) }}</small></span><span>Effective: {{ compareSpeed(row.result.effectiveKmh) }}</span><span>Moving: {{ formatComputationDuration(row.result.movingSec) }}</span><span>Rest: {{ formatComputationDuration(row.result.restSec) }}<template v-if="row.result.restLocked"> (fixed)</template><small v-if="row.original"> · {{ changeText(row.original.restSec,row.result.restSec) }}</small></span><span>Wait: {{ formatComputationDuration(row.result.waitSec) }}</span><span>Arrival: {{ compareClock(row.result.arrivalMs) }}</span><span>Departure: {{ compareClock(row.result.departureMs) }}</span></td>
+                    </tr></tbody>
+                  </table>
+                </div>
+                <div v-if="comparison.comparisons.length>pageSize" class="ac-pagination"><button type="button" :disabled="comparisonPage===0" @click="comparisonPage--">Previous</button><span role="status">{{ comparisonPage*pageSize+1 }}–{{ Math.min((comparisonPage+1)*pageSize,comparison.comparisons.length) }} of {{ comparison.comparisons.length }}</span><button type="button" :disabled="(comparisonPage+1)*pageSize>=comparison.comparisons.length" @click="comparisonPage++">Next</button></div>
+              </details>
+            </div>
           </div>
           <div v-if="presentation.computed.optimization.bounds" class="ac-bounds">
             <h4>Minimum-duration evidence</h4>
@@ -461,19 +545,22 @@ onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
           <p v-if="presentation.diagnostics.length>50" class="ac-note">Showing the first 50 diagnostics.</p>
         </details>
       </section>
-    </template>
+    </fieldset>
     <div v-if="validationMessage" ref="warningPanel" class="ac-warning ac-message" role="alert">
       <div class="ac-warning-heading"><span aria-hidden="true">⚠</span><strong>{{ validationWarning.title }}</strong></div>
       <p v-if="validationWarning.detail">{{ validationWarning.detail }}</p>
       <p v-if="validationWarning.guidance">{{ validationWarning.guidance }}</p>
     </div>
-    <p v-if="draft && snapshot" class="ac-note">Calculations are read-only. Apply is not available yet. Editing the draft or closing the dialog discards the current result.</p>
+    <div v-if="outcome?.previewEligible && route.speedMode==='overall'" class="ac-warning">
+      <label class="ac-check"><input type="checkbox" v-model="confirmSplit" :disabled="applying"> Switch to speed for each segment when applying this plan.</label>
+    </div>
+    <p v-if="draft && snapshot" class="ac-note">Calculate does not change the route. Apply saves the verified pacing plan to the active route; use My Routes to update a saved library copy. Editing the draft or closing the dialog discards the current result.</p>
     <footer class="modal-actions ac-actions">
-      <button type="button" class="primary-btn" :disabled="!draft || !!liveError || stale || busy || computing" @click="validate">{{ busy?'Validating…':'Validate configuration' }}</button>
+      <button type="button" class="primary-btn" :disabled="!draft || !!liveError || stale || busy || computing || applying" @click="validate">{{ busy?'Validating…':'Validate configuration' }}</button>
       <button v-if="computing" type="button" class="danger-btn" @click="cancelCalculation">Cancel computation</button>
       <button v-else type="button" class="primary-btn" :disabled="!canCalculate" @click="calculate">Calculate</button>
-      <button type="button" class="secondary-btn" disabled>Apply</button>
-      <button type="button" class="secondary-btn" @click="closeDialog">Close</button>
+      <button type="button" class="primary-btn" :disabled="!canApply" @click="applyPlan">{{ applying ? 'Saving…' : 'Apply' }}</button>
+      <button type="button" class="secondary-btn" :disabled="applying" @click="closeDialog">Close</button>
     </footer>
   </dialog>
 </template>
@@ -481,6 +568,7 @@ onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
 <style scoped>
 .auto-compute-dialog{margin:auto;width:min(760px,calc(100% - 24px));color:#e8eef6}
 .auto-compute-dialog::backdrop{background:#050b13c9;backdrop-filter:blur(5px)}
+.ac-fields{border:0;padding:0;margin:0;min-width:0}
 .ac-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
 .ac-summary div{display:grid;gap:5px;background:#10283b;border:1px solid #304b63;border-radius:7px;padding:12px}
 .ac-summary small,.ac-note{color:#a6b9cc;font-size:12px;line-height:1.5}
@@ -553,6 +641,27 @@ label input:not([type=checkbox]),label select{display:block;width:100%;min-width
 .ac-result-grid div.ac-time-met dt,.ac-result-grid div.ac-buffer-short dt,.ac-result-grid div.ac-time-missed dt{color:inherit}
 .ac-result-grid dt,.ac-result-grid small{font-size:11px;color:#afc1d2}
 .ac-result-grid dd{margin:3px 0;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ac-comparison{margin-top:14px;padding-top:12px;border-top:1px solid #30465b}
+.ac-chart{display:grid;gap:12px;margin:12px 0}
+.ac-chart-label{display:flex;justify-content:flex-start;gap:8px;flex-wrap:wrap;font-size:12px}
+.ac-chart-track{position:relative;display:flex;height:18px;background:#0b1927;border:1px solid #52697c;border-radius:4px;margin:5px 0;min-width:0}
+.ac-chart-track>span:not(.ac-limit-marker){display:block;height:100%;min-width:0}
+.ac-bar-day{background:#4395e7}.ac-bar-night{background:#8274df}.ac-bar-moving{background:#708b9d}.ac-bar-rest{background:#d8a04b}.ac-bar-waiting{background:#b69aef}.ac-bar-remaining{background:#48a978}
+.ac-limit-marker{position:absolute;top:-4px;bottom:-4px;width:2px;background:#edf5ff;transform:translateX(-1px)}
+.ac-chart-legend{display:flex;gap:7px 14px;flex-wrap:wrap;font-size:11px;color:#dcecff}
+.ac-chart-legend span{display:flex;align-items:center;gap:5px}.ac-chart-legend i{display:inline-block;width:11px;height:11px;border-radius:2px}.ac-chart-legend .ac-limit-key{width:2px;background:#edf5ff}
+.ac-slack{color:#abefcd}.ac-overrun{color:#ffb4bd}
+.ac-table-scroll{overflow-x:auto;max-width:100%;border:1px solid #30465b;border-radius:6px}
+.ac-table-scroll:focus-visible{outline:2px solid #8bc9ff;outline-offset:2px}
+.ac-comparison-table{width:100%;border-collapse:collapse;text-align:left;font-size:12px;font-variant-numeric:tabular-nums}
+.ac-comparison-table th,.ac-comparison-table td{padding:7px 8px;border-bottom:1px solid #30465b;vertical-align:top}
+.ac-comparison-table thead{background:#1c3449}.ac-comparison-table tbody tr:last-child>*{border-bottom:0}
+.ac-comparison-table td{white-space:nowrap}.ac-comparison-table tbody th{font-weight:500}
+.ac-detail-heading{margin-top:14px!important}
+.ac-checkpoint-review{margin-top:12px}.ac-checkpoint-review summary{cursor:pointer;font-weight:600}
+.ac-checkpoint-table td span,.ac-checkpoint-table th small{display:block}.ac-checkpoint-table th small{font-weight:400;color:#afc1d2}
+.ac-checkpoint-table th{min-width:100px}.ac-checkpoint-table td{white-space:normal;min-width:150px}
+.ac-pagination{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px}
 .ac-diagnostics{margin-top:12px;border-top:1px solid #30465b;padding-top:8px}
 .ac-diagnostics summary{cursor:pointer;color:#dcecff;font-weight:600}
 .ac-diagnostics ul{padding-left:20px;max-height:220px;overflow:auto;overflow-wrap:anywhere}

@@ -48,10 +48,10 @@ before(async()=>{
 })
 after(()=>{app?.unmount();dom?.window.close();for(const k of globals){if(previous?.[k]===undefined)delete global[k];else global[k]=previous[k]}if(dir)fs.rmSync(dir,{recursive:true,force:true})})
 const tick=async()=>{await Promise.resolve();await vue.nextTick();await Promise.resolve();await vue.nextTick()}
-async function mount(seed=route()){
+async function mount(seed=route(),applyPlan){
   app?.unmount();workers=[];global.Worker=FakeWorker
   const r=vue.reactive(seed),workspace=vue.ref('rwgps:123'),before=JSON.stringify(r),close=vue.ref(0)
-  app=vue.createApp({render:()=>vue.h(Dialog,{route:r,workspaceKey:workspace.value,onClose:()=>close.value++})});app.mount('#app')
+  app=vue.createApp({render:()=>vue.h(Dialog,{route:r,workspaceKey:workspace.value,applyPlan,onClose:()=>close.value++})});app.mount('#app')
   const doc=dom.window.document,button=text=>[...doc.querySelectorAll('button')].find(b=>b.textContent.trim()===text)
   const label=text=>[...doc.querySelectorAll('label')].find(l=>l.textContent.trim().startsWith(text))
   const input=text=>{const l=label(text);return l.htmlFor?doc.getElementById(l.htmlFor):l.querySelector('input,select')}
@@ -328,4 +328,99 @@ test('CU-027 other validation errors scroll to the same accessible warning',asyn
     await h.edit('Minimum moving speed','8');assert.equal(h.doc.querySelector('.ac-message'),null)
     assert(!h.button('Calculate').disabled);assert.equal(JSON.stringify(h.r),h.before)
   }finally{if(prior)proto.scrollIntoView=prior;else delete proto.scrollIntoView}
+})
+
+test('CU-028 overall mode requires explicit switch; Apply persists exact verified timeline and closes',async()=>{
+  const {consumePlanningApplication,currentAppliedSchedule}=await import('../apps/web/src/services/planning/planningApplication.ts')
+  let h,accepted
+  h=await mount(route(),async application=>{
+    accepted=consumePlanningApplication(application,h.r,h.workspace.value)
+    assert.throws(()=>consumePlanningApplication(application,h.r,h.workspace.value),/changed/)
+  })
+  await h.ack();const w=await h.run();await w.complete();await tick()
+  assert(h.button('Apply').disabled)
+  const confirm=[...h.doc.querySelectorAll('label')].find(l=>l.textContent.includes('Switch to speed for each segment')).querySelector('input')
+  confirm.click();await tick();assert(!h.button('Apply').disabled)
+  h.button('Apply').click();await tick()
+  assert(accepted);assert.equal(accepted.speedMode,'split');assert.equal(h.close.value,1)
+  const original=JSON.parse(h.before)
+  for(const key of ['coordinates','elevations','targetDistanceKm','distanceKm','averageSpeedKmh','startTime','startDate','timeLimitMinutes'])assert.deepEqual(accepted[key],original[key])
+  assert.deepEqual(accepted.checkpoints.map(c=>[c.id,c.type,c.distanceKm,c.name]),original.checkpoints.map(c=>[c.id,c.type,c.distanceKm,c.name]))
+  assert.equal(accepted.checkpoints[0].restDurationMinutes,original.checkpoints[0].restDurationMinutes)
+  assert.equal(JSON.stringify(h.r),h.before)
+  const saved=JSON.parse(JSON.stringify(accepted)),verified=currentAppliedSchedule(saved)
+  assert(verified);assert.equal(verified.rows.length,2)
+  assert.equal(verified.elapsedSec,verified.movingSec+verified.restSec+verified.waitSec)
+  saved.distanceUnit='km';saved.clockFormat='24h';assert(currentAppliedSchedule(saved))
+  saved.startTime='07:00';assert.equal(currentAppliedSchedule(saved),null)
+})
+test('CU-029 failed save leaves dialog and route unchanged; retry uses fresh authorization',async()=>{
+  const {consumePlanningApplication}=await import('../apps/web/src/services/planning/planningApplication.ts')
+  let h,count=0
+  const seed=route();seed.speedMode='split'
+  h=await mount(seed,async application=>{
+    consumePlanningApplication(application,h.r,h.workspace.value)
+    if(++count===1)throw Error('Injected storage failure')
+  })
+  await h.ack();const w=await h.run();await w.complete();await tick()
+  assert(!h.button('Apply').disabled);h.button('Apply').click();await tick()
+  assert.match(h.doc.querySelector('.ac-message').textContent,/Injected storage failure/)
+  assert.equal(h.close.value,0);assert.equal(JSON.stringify(h.r),h.before)
+  assert(!h.button('Apply').disabled);h.button('Apply').click();await tick();assert.equal(count,2);assert.equal(h.close.value,1)
+})
+test('CU-030 changed draft, assessment and stale workspace never authorize Apply',async()=>{
+  let calls=0
+  const seed=route();seed.speedMode='split'
+  const h=await mount(seed,async()=>{calls++})
+  await h.ack();let w=await h.run();await w.complete();await tick();assert(!h.button('Apply').disabled)
+  await h.edit('Desired finish buffer','1');assert(h.button('Apply').disabled)
+  await h.edit('Strategy','assess-only');w=await h.run();await w.complete();await tick();assert(h.button('Apply').disabled)
+  await h.edit('Strategy','balanced');w=await h.run();await w.complete();await tick();assert(!h.button('Apply').disabled)
+  h.workspace.value='guest';await tick();assert(h.button('Apply').disabled);assert.equal(calls,0)
+})
+
+test('CU-031 comparative review shows original manual estimate, elapsed, slack, completion and checkpoint values without mutation',async()=>{
+  const h=await mount();await h.ack();const w=await h.run();await w.complete();await tick()
+  const comparison=h.doc.querySelector('.ac-comparison')
+  assert(comparison);assert.match(comparison.textContent,/manual planner estimate/);assert.match(comparison.textContent,/Total stopped time/)
+  assert.match(comparison.textContent,/Completion time/);assert.match(comparison.textContent,/Time limit: 1h 0m 0s/)
+  assert.match(comparison.textContent,/Daylight riding/);assert.match(comparison.textContent,/Unknown \/ uncertain/)
+  const rows=[...comparison.querySelectorAll('.ac-checkpoint-table tbody tr')]
+  assert.equal(rows.length,2);assert.match(rows[0].textContent,/Rest/);assert.match(rows[1].textContent,/Finish/)
+  assert.match(rows[0].textContent,/Nominal:/);assert.match(rows[0].textContent,/mph/);assert.match(rows[0].textContent,/AM/)
+  assert.match(rows[1].textContent,/Unchanged/);assert.equal(JSON.stringify(h.r),h.before)
+  await h.edit('Desired finish buffer','2');assert.equal(h.doc.querySelector('.ac-comparison'),null)
+})
+test('CU-032 overrun bars use common time scale and never render negative remaining',async()=>{
+  const r=route();r.timeLimitMinutes=10;r.planning.strategy='assess-only'
+  const h=await mount(r);await h.ack();const w=await h.run();await w.complete();await tick()
+  assert.match(h.result(),/Over limit/);assert.match(h.result(),/Existing plan assessed/)
+  const tracks=[...h.doc.querySelectorAll('.ac-chart-track')]
+  assert.equal(tracks.length,2)
+  assert.equal(tracks[0].querySelector('.ac-limit-marker').style.left,tracks[1].querySelector('.ac-limit-marker').style.left)
+  assert.equal(tracks[1].querySelector('.ac-bar-remaining').style.width,'0%')
+  assert(h.button('Apply').disabled)
+})
+test('CU-033 pure comparison reconciles elapsed, stopped, slack, original manual estimate and chart portions',async()=>{
+  const {compareComputation,manualComparisonClock,signedDuration}=await import('../apps/web/src/services/planning/computationComparison.ts')
+  const h=await mount();await h.ack();const w=await h.run();let report
+  await w.complete(m=>{if(m.type==='result')report=m.report;return m});await tick()
+  const c=compareComputation(h.r,report.optimization.best.schedule)
+  assert.equal(c.original.movingSec,450);assert.equal(c.original.restSec,420);assert.equal(c.original.elapsedSec,870)
+  assert.equal(c.original.remainingSec,2730)
+  assert.equal(c.result.stoppedSec,c.result.restSec+c.result.waitSec)
+  assert(Math.abs(c.resultBar.reduce((sum,x)=>sum+x.seconds,0)-3600)<.001)
+  assert.equal(c.limitPercent,100);assert.equal(signedDuration(-60),'−0h 1m 0s')
+  assert.equal(manualComparisonClock({startDate:'2026-06-21',startTime:'23:50',clockFormat:'12h'},1200),'2026-06-22 12:10:00 AM')
+})
+test('CU-034 subsequent comparison uses verified persisted schedule rather than manual estimate',async()=>{
+  let h,accepted
+  const {consumePlanningApplication}=await import('../apps/web/src/services/planning/planningApplication.ts')
+  const seed=route();seed.speedMode='split'
+  h=await mount(seed,async application=>{accepted=consumePlanningApplication(application,h.r,h.workspace.value)})
+  await h.ack();let w=await h.run();await w.complete();await tick();h.button('Apply').click();await tick()
+  assert(accepted?.appliedSchedule)
+  h=await mount(accepted);await h.ack();w=await h.run();await w.complete();await tick()
+  assert.match(h.result(),/previously applied verified schedule/)
+  assert.equal(JSON.stringify(h.r),h.before)
 })

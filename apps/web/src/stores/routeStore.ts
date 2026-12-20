@@ -7,6 +7,7 @@ import { KM_PER_MILE } from '../config/appConfig'
 import { prepareRouteApplication, prepareRouteUndo, type RouteUndo } from '../services/routeTransaction'
 import type { ModificationDraft } from '../services/routeModificationDraft'
 import type { CalculationResult } from '../services/routeCalculation'
+import { consumePlanningApplication, currentAppliedSchedule, type PlanningApplication } from '../services/planning/planningApplication'
 import { useAppSettingsStore } from './settingsStore'
 
 /*
@@ -121,12 +122,19 @@ export const useRouteStore = defineStore('route', () => {
   const targetOutOfSync = computed(
     () => Math.abs(distanceSyncDifferenceKm.value) > targetDisplayToleranceKm(),
   )
-  const orderedCheckpoints = computed(() =>
-    [...route.value.checkpoints].sort((a, b) => a.distanceKm - b.distanceKm),
-  )
+  const appliedSchedule = computed(() => currentAppliedSchedule(route.value))
+  const orderedCheckpoints = computed(() => {
+    if (!appliedSchedule.value) return [...route.value.checkpoints].sort((a, b) => a.distanceKm - b.distanceKm)
+    const byId = new Map(route.value.checkpoints.map(c => [c.id,c]))
+    return appliedSchedule.value.rows.map(row => byId.get(row.checkpointId)!)
+  })
   // Build one row per checkpoint. Each row describes the leg from the previous
   // checkpoint to this one, with the speed selected for that leg.
   const segmentRows = computed(() => {
+    if (appliedSchedule.value) return orderedCheckpoints.value.map((checkpoint, i) => {
+      const row = appliedSchedule.value!.rows[i]
+      return { checkpoint, segmentDistanceKm: row.lengthKm, speedKmh: row.nominalKmh, ridingMinutes: row.movingSec / 60 }
+    })
     let previousKm = 0
     return orderedCheckpoints.value.map((cp) => {
       const segmentDistanceKm = Math.max(0, cp.distanceKm - previousKm)
@@ -146,6 +154,7 @@ export const useRouteStore = defineStore('route', () => {
     })
   })
   const rideMinutes = computed(() => {
+    if (appliedSchedule.value) return appliedSchedule.value.movingSec / 60
     const planned = segmentRows.value.reduce((sum, row) => sum + row.ridingMinutes, 0)
     const coveredKm = segmentRows.value.reduce((sum, row) => sum + row.segmentDistanceKm, 0)
     const remainingKm = Math.max(0, distanceKm.value - coveredKm)
@@ -155,16 +164,16 @@ export const useRouteStore = defineStore('route', () => {
     )
   })
   const restMinutes = computed(() =>
-    route.value.checkpoints.reduce((sum, cp) => sum + Math.max(0, cp.restDurationMinutes), 0),
+    appliedSchedule.value ? (appliedSchedule.value.restSec + appliedSchedule.value.waitSec) / 60 : route.value.checkpoints.reduce((sum, cp) => sum + Math.max(0, cp.restDurationMinutes), 0),
   )
   const totalMinutes = computed(() => rideMinutes.value + restMinutes.value)
   /** Elapsed average includes all planned checkpoint dwell time. */
   const elapsedAverageSpeedKmh = computed(() =>
-    totalMinutes.value > 0 ? route.value.targetDistanceKm / (totalMinutes.value / 60) : 0,
+    totalMinutes.value > 0 ? (appliedSchedule.value?.actualDistanceKm ?? route.value.targetDistanceKm) / (totalMinutes.value / 60) : 0,
   )
   /** Riding average excludes stop time and reflects the selected segment plan. */
   const ridingAverageSpeedKmh = computed(() =>
-    rideMinutes.value > 0 ? route.value.targetDistanceKm / (rideMinutes.value / 60) : 0,
+    rideMinutes.value > 0 ? (appliedSchedule.value?.actualDistanceKm ?? route.value.targetDistanceKm) / (rideMinutes.value / 60) : 0,
   )
   const onTime = computed(() => totalMinutes.value <= route.value.timeLimitMinutes)
   const distanceWithinTarget = computed(
@@ -406,13 +415,15 @@ export const useRouteStore = defineStore('route', () => {
       error.value = e instanceof Error ? e.message : 'Unable to import this route.'
     }
   }
-  const undoSnapshot = ref<RouteUndo | null>(null)
+  const undoSnapshot = ref<(RouteUndo & {kind?: 'planning'}) | null>(null)
+  const undoKind = computed(() => undoSnapshot.value?.kind ?? 'geometry')
   const canUndoModification = computed(() => !!undoSnapshot.value && JSON.stringify(route.value) === undoSnapshot.value.after)
-  watch(route, () => { if (undoSnapshot.value && !canUndoModification.value) undoSnapshot.value = null }, { deep: true, flush: 'sync' })
+  watch(route, (next,previous) => { if (undoSnapshot.value && (next!==previous || !canUndoModification.value)) undoSnapshot.value = null }, { deep: true, flush: 'sync' })
   type Commit = (before: string, next: RoutePlan, publish: () => void) => Promise<void>
   let commit: Commit | undefined
+  let transactionWorkspace = 'guest'
   const transactionBusy = ref(false)
-  function configureTransaction(value: Commit) { commit = value }
+  function configureTransaction(value: Commit, workspaceKey = 'guest') { commit = value; transactionWorkspace = workspaceKey; undoSnapshot.value = null }
   async function applyRouteModification(draft: ModificationDraft, result: CalculationResult) {
     if (!commit || transactionBusy.value) throw new Error('Route persistence unavailable or busy.')
     const prepared = prepareRouteApplication(route.value, draft, result)
@@ -421,6 +432,17 @@ export const useRouteStore = defineStore('route', () => {
       route.value = prepared.route
       undoSnapshot.value = prepared.undo
     }); error.value = ''; notice.value = 'Route modification applied and saved.' }
+    finally { transactionBusy.value = false }
+  }
+  async function applyAutoCompute(application: PlanningApplication) {
+    if (!commit || transactionBusy.value) throw new Error('Route persistence unavailable or busy.')
+    const next = consumePlanningApplication(application, route.value, transactionWorkspace)
+    const undo = {before: application.before, after: JSON.stringify(next), kind: 'planning' as const}
+    transactionBusy.value = true
+    try { await commit(undo.before, next, () => {
+      route.value = next
+      undoSnapshot.value = undo
+    }); error.value = ''; notice.value = 'Auto Compute pacing plan applied and saved.' }
     finally { transactionBusy.value = false }
   }
   async function undoRouteModification() {
@@ -440,6 +462,9 @@ export const useRouteStore = defineStore('route', () => {
   return {
     route,
     canUndoModification,
+    undoKind,
+    appliedSchedule,
+    applyAutoCompute,
     configureTransaction,
     transactionBusy,
     applyRouteModification,

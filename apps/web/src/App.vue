@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { createPinnedClockRules } from './services/planning/pinnedClockRules'
   import { defineAsyncComponent, computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import CheckpointHelp from './components/CheckpointHelp.vue'
   import * as maplibregl from 'maplibre-gl'
@@ -347,6 +348,13 @@
   // Estimate each checkpoint's arrival/departure from the preceding ride legs
   // and stops. The weekday calculation includes the configured start clock time.
   const scheduleFor = (cp: RouteCheckpoint) => {
+    const applied = store.appliedSchedule
+    const row = applied?.rows.find(r => r.checkpointId === cp.id)
+    if (applied && row) {
+      const local = createPinnedClockRules().format(Math.round(row.arrivalMs/60000)*60000, applied.startZoneId)
+      return { arrivalMinutes: (row.arrivalMs-applied.startMs)/60000, departureMinutes:(row.departureMs-applied.startMs)/60000,
+        day: local ? new Date(local.date+'T00:00:00Z').toLocaleDateString('en-US',{weekday:'short',timeZone:'UTC'}) : '—' }
+    }
     const index = store.segmentRows.findIndex((row) => row.checkpoint.id === cp.id)
     if (index < 0) return { arrivalMinutes: 0, departureMinutes: 0, day: '—' }
     // Include earlier checkpoint stops, but not this checkpoint's stop, in arrival.
@@ -369,9 +377,18 @@
         : start.toLocaleDateString('en-US', { weekday: 'short' }),
     }
   }
-  const arrivalFor = (cp: RouteCheckpoint) => formatClock(scheduleFor(cp).arrivalMinutes)
-  const departureFor = (cp: RouteCheckpoint) => formatClock(scheduleFor(cp).departureMinutes)
+  const appliedClock = (cp: RouteCheckpoint, departure: boolean) => {
+    const applied=store.appliedSchedule,row=applied?.rows.find(r=>r.checkpointId===cp.id)
+    if(!applied||!row)return null
+    const local=createPinnedClockRules().format(Math.round((departure?row.departureMs:row.arrivalMs)/60000)*60000,applied.startZoneId)
+    if(!local)return '—'
+    const [hour,minute]=local.time.split(':').map(Number)
+    return store.route.clockFormat==='24h'?local.time.slice(0,5):`${hour%12||12}:${String(minute).padStart(2,'0')} ${hour<12?'AM':'PM'}`
+  }
+  const arrivalFor = (cp: RouteCheckpoint) => appliedClock(cp,false) ?? formatClock(scheduleFor(cp).arrivalMinutes)
+  const departureFor = (cp: RouteCheckpoint) => appliedClock(cp,true) ?? formatClock(scheduleFor(cp).departureMinutes)
   const dayFor = (cp: RouteCheckpoint) => scheduleFor(cp).day
+  const scheduledDistance = (cp: RouteCheckpoint) => cp.type==='finish' && store.appliedSchedule ? store.appliedSchedule.actualDistanceKm : cp.distanceKm
   const checkpointRows = computed(() => store.orderedCheckpoints)
   const selectedPrintCheckpoints = computed(() =>
     checkpointRows.value.filter((cp) => selectedCheckpointIds.value.includes(cp.id)),
@@ -1350,7 +1367,7 @@
     a.click()
     URL.revokeObjectURL(url)
     store.setNotice(
-      `GPX export generated with ${store.route.checkpoints.length} checkpoints and planner settings.`,
+      `GPX export generated with ${store.route.checkpoints.length} checkpoints and planner settings.` + (store.route.planning ? ' GPX does not include Auto Compute constraints or the verified timeline; save to My Routes to retain those.' : ''),
     )
   }
 
@@ -1475,7 +1492,7 @@
 <template>
   <div v-if="store.transactionBusy" role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#172a3b;color:white;padding:12px;text-align:center">Saving route transaction…</div>
   <div class="app-shell" :inert="store.transactionBusy || undefined">
-    <AutoComputeDialog v-if="autoComputeOpen" :route="store.route" :workspace-key="workspaceAccount ? 'rwgps:' + workspaceAccount.id : 'guest'" @close="autoComputeOpen = false" />
+    <AutoComputeDialog v-if="autoComputeOpen" :route="store.route" :workspace-key="workspaceAccount ? 'rwgps:' + workspaceAccount.id : 'guest'" :apply-plan="store.applyAutoCompute" @close="autoComputeOpen = false" />
     <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
@@ -1855,6 +1872,8 @@
             recalculates automatically.</small
           >
         </div>
+        <p v-if="store.appliedSchedule" class="muted" role="status">Auto Compute applied · verified timeline. Clock labels use {{ store.appliedSchedule.startZoneId }}. Finish estimates use the actual track distance. Segment speeds are nominal; total stoppage includes {{ formatDuration(store.appliedSchedule.waitSec / 60) }} waiting.</p>
+        <p v-else-if="store.route.appliedSchedule" class="muted" role="status">Previous Auto Compute schedule is no longer current. Showing manual estimates; calculate and apply again to refresh the verified timeline.</p>
         <div class="two-fields">
           <label>Ride start date<input v-model="store.route.startDate" type="date" /></label
           ><label>Ride start time<input v-model="store.route.startTime" type="time" /></label>
@@ -1899,7 +1918,7 @@
             <div class="checkpoint-info">
               <strong>{{ cp.name }}</strong
               ><small
-                >{{ displayDistance(cp.distanceKm) }} {{ unitLabel }} · ETA
+                >{{ displayDistance(scheduledDistance(cp)) }} {{ unitLabel }} · ETA
                 {{ arrivalFor(cp) }}</small
               >
             </div>
@@ -1956,7 +1975,7 @@
             <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />
             </svg>
-            Undo route modification
+            {{ store.undoKind === 'planning' ? 'Undo Auto Compute' : 'Undo route modification' }}
           </button>
           <p id="route-undo-description" class="route-undo-description">Restore the route to its previous state.</p>
         </div>
@@ -2027,7 +2046,7 @@
                 <tr v-for="cp in checkpointRows" :key="cp.id">
                   <td><i class="dot" :class="cp.type"></i></td>
                   <td>{{ cp.name }}</td>
-                  <td>{{ displayDistance(cp.distanceKm) }} {{ unitLabel }}</td>
+                  <td>{{ displayDistance(scheduledDistance(cp)) }} {{ unitLabel }}</td>
                   <td>{{ segmentSpeedFor(cp) }}</td>
                   <td>{{ segmentDistanceDisplay(cp) }} {{ unitLabel }}</td>
                   <td>{{ dayFor(cp) }}</td>
@@ -2288,7 +2307,7 @@
         <div class="print-checkpoint-list">
           <label v-for="cp in checkpointRows" :key="cp.id" class="print-check-label">
             <input v-model="selectedCheckpointIds" type="checkbox" :value="cp.id" />
-            <span>{{ cp.name }}</span><small>{{ displayDistance(cp.distanceKm) }} {{ unitLabel }}</small>
+            <span>{{ cp.name }}</span><small>{{ displayDistance(scheduledDistance(cp)) }} {{ unitLabel }}</small>
           </label>
         </div>
         <div class="print-fields-section">
@@ -2319,7 +2338,7 @@
         <div class="print-strip-values">
           <div v-for="field in printFieldOptions.filter((item) => selectedPrintFields.includes(item.key) && item.key !== 'name' && (item.key !== 'departure' || cp.type !== 'finish'))" :key="field.key" class="print-strip-value">
             <span>{{ field.label }}</span>
-            <strong v-if="field.key === 'distance'">{{ displayDistance(cp.distanceKm) }} {{ unitLabel }}</strong>
+            <strong v-if="field.key === 'distance'">{{ displayDistance(scheduledDistance(cp)) }} {{ unitLabel }}</strong>
             <strong v-else-if="field.key === 'arrival'">{{ arrivalFor(cp) }}</strong>
             <strong v-else-if="field.key === 'departure'">{{ departureFor(cp) }}</strong>
             <strong v-else-if="field.key === 'type'">{{ typeLabel(cp.type) }}</strong>

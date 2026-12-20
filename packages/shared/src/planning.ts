@@ -64,3 +64,16 @@ export type PlanningSnapshot = Readonly<{
   targetDistanceKm: number; targetDurationSec: number; distanceMismatch: boolean; distanceMismatchAcknowledged: boolean
   originalSpeedMode: 'overall' | 'split'
 }>
+
+// Durable, compact verified timeline; nominal checkpoint fields remain editable.
+// Times are UTC epoch milliseconds; elapsed components retain exact seconds.
+export type AppliedScheduleV1 = Readonly<{
+  schemaVersion: 1; algorithmVersion: string; engineVersion: string
+  routeRevision: string; clockRulesVersion: string; zoneDataVersion: string; startZoneId: string
+  startMs: number; completionMs: number; actualDistanceKm: number
+  elapsedSec: number; movingSec: number; restSec: number; waitSec: number
+  rows: readonly Readonly<{
+    checkpointId: string; lengthKm: number; nominalKmh: number; effectiveKmh: number | null
+    movingSec: number; restSec: number; waitSec: number; arrivalMs: number; departureMs: number
+  }>[]
+}>

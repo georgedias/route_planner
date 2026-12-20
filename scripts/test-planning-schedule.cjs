@@ -144,7 +144,7 @@ test('SC-021 deterministic schedules across display preferences and key ordering
   const reverse=o=>Object.fromEntries(Object.entries(o).reverse())
   assert.deepEqual(await evaluate(j,{nominalSpeedsKmh:reverse(c.nominalSpeedsKmh),restDurationsSec:reverse(c.restDurationsSec)}),a)
 })
-test('SC-022 UI delegates computation to the worker, not the nominal evaluator, and Apply remains disabled',()=>{
+test('SC-022 UI delegates computation to the worker, not the nominal evaluator, and Apply is guarded',()=>{
   const fs=require('node:fs'),d=fs.readFileSync('apps/web/src/components/AutoComputeDialog.vue','utf8')
-  assert.match(d,/client\.run\(captured,/);assert.doesNotMatch(d,/evaluateNominalSchedule|evaluateCompleteSchedule|optimizeStaticSchedule|optimizeDynamicSchedule/);assert.match(d,/disabled>Apply<\/button>/)
+  assert.match(d,/client\.run\(captured,/);assert.doesNotMatch(d,/evaluateNominalSchedule|evaluateCompleteSchedule|optimizeStaticSchedule|optimizeDynamicSchedule/);assert.match(d,/:disabled="!canApply" @click="applyPlan"/)
 })

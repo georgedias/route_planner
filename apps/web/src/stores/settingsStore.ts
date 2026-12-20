@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { defaultPoiPreferences, restorePoiPreferences, validatePoiPreferences, withPoiPreset, withPoiSelection, withPoiEntity, withPoiCategory, withAllPoiEntities, withPoiRadius, withPoiLabels, type PoiPreferencesV1, type PresetId, type EntityId, type CategoryId, type StandardRadiusId } from '@endurance-route-planner/shared'
 import type { ClockFormat, DistanceUnit, SpeedMode } from '../types/route'
 
 const STORAGE_KEY = 'endurance-route-planner:app-settings:v1'
@@ -12,6 +13,7 @@ const DEFAULTS = {
   defaultClockFormat: '12h' as ClockFormat,
   // 0.1 miles, stored canonically in kilometres.
   duplicateCheckpointThresholdKm: 0.1609344,
+  poiPreferences: defaultPoiPreferences(),
 }
 
 interface StoredSettings {
@@ -21,6 +23,7 @@ interface StoredSettings {
   defaultSpeedKmh: number
   defaultClockFormat: ClockFormat
   duplicateCheckpointThresholdKm: number
+  poiPreferences: PoiPreferencesV1
 }
 
 // Load the application settings from local storage, falling back to defaults if unavailable or invalid.
@@ -59,6 +62,7 @@ function loadSettings(): StoredSettings {
         value.duplicateCheckpointThresholdKm <= 10
           ? value.duplicateCheckpointThresholdKm
           : DEFAULTS.duplicateCheckpointThresholdKm,
+      poiPreferences: restorePoiPreferences(value.poiPreferences),
     }
   } catch {
     return { ...DEFAULTS }
@@ -78,6 +82,20 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
   const defaultClockFormat = ref<ClockFormat>(initial.defaultClockFormat)
   const duplicateCheckpointThresholdKm = ref(initial.duplicateCheckpointThresholdKm)
 
+  // Immutable replacement is the only mutation path; UI gets a read-only view.
+  const poiState = shallowRef(initial.poiPreferences)
+  const poiPreferences = computed(() => poiState.value)
+  function setPoiPreferences(value: unknown) { poiState.value = validatePoiPreferences(value) }
+  function selectPoiPreset(id: PresetId) { poiState.value = withPoiPreset(poiState.value, id) }
+  function selectPoiEntities(ids: readonly EntityId[]) { poiState.value = withPoiSelection(poiState.value, ids) }
+  function selectPoiEntity(id: EntityId, selected: boolean) { poiState.value = withPoiEntity(poiState.value, id, selected) }
+  function selectPoiCategory(id: CategoryId, selected: boolean) { poiState.value = withPoiCategory(poiState.value, id, selected) }
+  function selectAllPoiEntities() { poiState.value = withAllPoiEntities(poiState.value) }
+  function clearPoiSelection() { selectPoiEntities([]) }
+  function setPoiRadius(id: StandardRadiusId) { poiState.value = withPoiRadius(poiState.value, id) }
+  function setPoiShowLabels(show: boolean) { poiState.value = withPoiLabels(poiState.value, show) }
+  function restorePoiDefaults() { poiState.value = defaultPoiPreferences() }
+
   function saveSettings() {
     if (typeof localStorage === 'undefined') return
 
@@ -89,6 +107,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
         defaultSpeedKmh: defaultSpeedKmh.value,
         defaultClockFormat: defaultClockFormat.value,
         duplicateCheckpointThresholdKm: duplicateCheckpointThresholdKm.value,
+        poiPreferences: poiState.value,
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings))
     } catch {
@@ -104,6 +123,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
       defaultSpeedKmh,
       defaultClockFormat,
       duplicateCheckpointThresholdKm,
+      poiState,
     ],
     saveSettings,
     { flush: 'sync' },
@@ -116,6 +136,7 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
     defaultSpeedKmh.value = DEFAULTS.defaultSpeedKmh
     defaultClockFormat.value = DEFAULTS.defaultClockFormat
     duplicateCheckpointThresholdKm.value = DEFAULTS.duplicateCheckpointThresholdKm
+    restorePoiDefaults()
   }
 
   return {
@@ -125,6 +146,8 @@ export const useAppSettingsStore = defineStore('appSettings', () => {
     defaultSpeedKmh,
     defaultClockFormat,
     duplicateCheckpointThresholdKm,
+    poiPreferences, setPoiPreferences, selectPoiPreset, selectPoiEntities, selectPoiEntity, selectPoiCategory,
+    selectAllPoiEntities, clearPoiSelection, setPoiRadius, setPoiShowLabels, restorePoiDefaults,
     resetSettings,
   }
 })

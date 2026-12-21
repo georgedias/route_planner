@@ -1,21 +1,20 @@
 /** Execute versioned POI plans with a shared Overpass budget and explicit coverage.
  * Only complete, non-truncated results are cached. No public provider is enabled
- * implicitly: an operator must approve a global-coverage HTTPS endpoint.
+ * implicitly: an operator must approve a global primary and any geographically qualified fallback.
  */
 import type { PoiFacility, PoiSearchResponseV1 } from '@endurance-route-planner/shared'
 import { createHash } from 'node:crypto'
 import { compilePoiQueries } from './poiOsmQuery'
 import { createPoiRadiusFilter, SEARCH_RADIUS_METERS, POI_SEARCH_LIMITS } from './poiSearchGeometry'
 import { facilityIdentity, mergePoi, normalizePoi } from './poiNormalization'
-import { readBoundedResponse } from './bounded-response'
+import { BoundedResponseError, readBoundedResponse } from './bounded-response'
+import { configuredFallback, coversPoiPlan, qualifiedEndpoint, type PoiProvider } from './poiProviderCoverage'
 import { sharedOverpassBudget, type OverpassBudget } from './overpass-budget'
 
 export function configuredPoiEndpoint(env:NodeJS.ProcessEnv=process.env):string|undefined{
   const raw=env.ERP_POI_OVERPASS_URL?.trim()
   if(!raw||env.ERP_POI_OVERPASS_COVERAGE!=='global')return undefined
-  const url=new URL(raw)
-  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash)throw Error('Invalid approved POI endpoint configuration')
-  return url.href
+  return qualifiedEndpoint(raw)
 }
 const ATTRIBUTION='© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)'
 const TRANSIENT=new Set([408,500,502,503,504])
@@ -28,25 +27,37 @@ const pause=(ms:number,signal:AbortSignal)=>new Promise<void>((resolve,reject)=>
 })
 const object=(v:unknown):Record<string,unknown>|undefined=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:undefined
 type Fetcher=typeof fetch
-type Dependencies={endpoint?:string;budget?:OverpassBudget;fetcher?:Fetcher;now?:()=>number;deadlineMs?:number;attemptMs?:number;retryDelayMs?:number}
+// Diagnostics deliberately exclude URLs, query text, coordinates, response bodies and raw exceptions.
+type AttemptTrace={provider:'primary'|'fallback';partition:number;plannedPartitions:number;attempt:number;queryBytes:number;elapsedMs:number;outcome:string;httpStatus?:number;mediaKind?:string;responseBytes?:number;osmTimestamp?:string;elements?:number}
+type Dependencies={maxDataAgeHours?:number;trace?:(record:AttemptTrace)=>void;endpoint?:string;fallback?:PoiProvider;budget?:OverpassBudget;fetcher?:Fetcher;now?:()=>number;deadlineMs?:number;attemptMs?:number;retryDelayMs?:number}
 type Payload={elements:unknown[];remark:boolean;timestamp?:string}
 export class PoiSearchService {
   private readonly cache=new Map<string,{expires:number;value:PoiSearchResponseV1}>()
   private readonly budget:OverpassBudget
   private readonly now:()=>number
   private readonly endpoint:string|undefined
+  private readonly fallback:PoiProvider|undefined
+  private primaryRetryAfter=0
+  private readonly maxDataAgeHours:number|undefined
   private readonly fetcher:Fetcher
   private readonly deadlineMs:number
   private readonly attemptMs:number
   private readonly retryDelayMs:number
+  private readonly trace:(record:AttemptTrace)=>void
   constructor(deps:Dependencies={}){
     this.endpoint=Object.hasOwn(deps,'endpoint')?deps.endpoint:configuredPoiEndpoint()
+    this.fallback=Object.hasOwn(deps,'fallback')?deps.fallback:!Object.hasOwn(deps,'endpoint')?configuredFallback():undefined
+    if(this.fallback&&this.fallback.endpoint===this.endpoint)throw Error('POI fallback must be a different endpoint')
+    const rawAge=process.env.ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS?.trim()
+    this.maxDataAgeHours=Object.hasOwn(deps,'maxDataAgeHours')?deps.maxDataAgeHours:!Object.hasOwn(deps,'endpoint')&&rawAge?Number(rawAge):undefined
+    if(this.maxDataAgeHours!==undefined&&(!Number.isSafeInteger(this.maxDataAgeHours)||this.maxDataAgeHours<1||this.maxDataAgeHours>8760))throw Error('Invalid POI maximum data age')
     this.budget=deps.budget??sharedOverpassBudget
     this.now=deps.now??Date.now
     this.fetcher=deps.fetcher??((input,init)=>fetch(input,init))
     this.deadlineMs=deps.deadlineMs??65000
     this.attemptMs=deps.attemptMs??30000
     this.retryDelayMs=deps.retryDelayMs??750
+    this.trace=deps.trace??(record=>{if(process.env.ERP_POI_DIAGNOSTICS==='true')console.info('[ERP POI]',JSON.stringify(record))})
   }
   async search(input:unknown,external?:AbortSignal):Promise<PoiSearchResponseV1>{
     const deadline=AbortSignal.timeout(this.deadlineMs)
@@ -61,11 +72,12 @@ export class PoiSearchService {
     if(signal.aborted)return unavailable('cancelled-or-deadline')
     if(plan.status==='unsupported')return unavailable('unsupported-geography')
     if(!this.endpoint)return unavailable('provider-not-qualified')
-    const key=createHash('sha256').update(JSON.stringify([this.endpoint,plan.request])).digest('hex')
+    const fallback=this.fallback&&coversPoiPlan(this.fallback,plan)?this.fallback:undefined
+    const key=createHash('sha256').update(JSON.stringify([this.endpoint,fallback,this.maxDataAgeHours,plan.request])).digest('hex')
     const cached=()=>{
       const entry=this.cache.get(key)
       if(!entry)return undefined
-      if(entry.expires<=this.now()){this.cache.delete(key);return undefined}
+      if(entry.expires<=this.now()||(this.maxDataAgeHours!==undefined&&(!entry.value.osmTimestamp||this.now()-Date.parse(entry.value.osmTimestamp)>this.maxDataAgeHours*3600000))){this.cache.delete(key);return undefined}
       return Object.freeze({...entry.value,fromCache:true})
     }
     const early=cached()
@@ -77,6 +89,13 @@ export class PoiSearchService {
         const candidates=new Map<string,PoiFacility>(),gaps:string[]=[],diagnostics=new Set<string>()
         const inRadius=createPoiRadiusFilter(plan.request.shape,SEARCH_RADIUS_METERS[plan.request.radiusId])
         let attempts=0,completed=0,truncated=plan.omittedPartitions>0,received=0,timestamp:string|undefined,allTimestamps=true,unavailableOnly=true
+        let active:'primary'|'fallback'=fallback&&this.now()<this.primaryRetryAfter?'fallback':'primary'
+        if(active==='fallback')diagnostics.add('provider-failover')
+        const useFallback=()=>{
+          if(active!=='primary'||!fallback||signal.aborted)return false
+          active='fallback';this.primaryRetryAfter=this.now()+60000;diagnostics.add('provider-failover')
+          return true
+        }
         if(plan.omittedPartitions){gaps.push('partitions-omitted:'+plan.omittedPartitions);diagnostics.add('partition-limit')}
         for(let index=0;index<plan.queries.length;index++){
           const gap='partition-'+(index+1)
@@ -86,30 +105,76 @@ export class PoiSearchService {
             if(attempts>=POI_SEARCH_LIMITS.maxAttempts){diagnostics.add('attempt-limit');break}
             if(!this.budget.take()){diagnostics.add('shared-rate-limit');break}
             attempts++;unavailableOnly=false
+            const provider=active
+            const endpoint=provider==='fallback'?fallback!.endpoint:this.endpoint!
+            const started=performance.now()
+            const attemptDeadline=AbortSignal.timeout(this.attemptMs)
+            const attemptSignal=AbortSignal.any([signal,attemptDeadline])
+            let stage:'transport'|'body'|'json'|'schema'='transport'
+            let httpStatus:number|undefined,mediaKind:string|undefined,responseBytes:number|undefined
+            let outcome='provider-response-error',observedTimestamp:string|undefined
             try{
-              const attemptSignal=AbortSignal.any([signal,AbortSignal.timeout(this.attemptMs)])
-              const response=await this.fetcher(this.endpoint!,{
+              const response=await this.fetcher(endpoint,{
                 method:'POST',redirect:'error',headers:{accept:'application/json','content-type':'application/x-www-form-urlencoded;charset=UTF-8','user-agent':process.env.OVERPASS_USER_AGENT||'EnduranceRoutePlanner/1.3 (+https://github.com/georgedias/route_planner)'},
                 body:new URLSearchParams({data:plan.queries[index].query}),
                 signal:attemptSignal
               })
+              httpStatus=response.status
+              const media=response.headers.get('content-type')?.toLowerCase()??''
+              mediaKind=media.includes('json')?'json':media.includes('html')?'html':media?'other':'unspecified'
               if(attemptSignal.aborted){void response.body?.cancel().catch(()=>undefined);throw Error('late-response')}
               if(!response.ok){
                 void response.body?.cancel().catch(()=>undefined)
+                outcome=response.status===429?'provider-rate-limit':'provider-http-error'
                 if(response.status===429){this.budget.coolDown(response.headers.get('retry-after'));diagnostics.add('provider-rate-limit');break}
                 diagnostics.add('provider-http-error')
-                if(retry===0&&TRANSIENT.has(response.status)&&attempts<POI_SEARCH_LIMITS.maxAttempts){await pause(this.retryDelayMs,signal);continue}
+                if(retry===0&&TRANSIENT.has(response.status)&&attempts<POI_SEARCH_LIMITS.maxAttempts){useFallback();await pause(this.retryDelayMs,signal);continue}
                 break
               }
-              const data=object(JSON.parse(await readBoundedResponse(response)))
+              stage='body'
+              const body=await readBoundedResponse(response)
+              responseBytes=Buffer.byteLength(body)
+              if(mediaKind==='html'&&/<title>\s*OSM3S Response\s*<\/title>/i.test(body)&&/runtime error:\s*open64:\s*2\s+No such file or directory/i.test(body)&&/osm3s_osm_base[^<]*Unix_Socket::/i.test(body)){
+                outcome='provider-database-unavailable';diagnostics.add(outcome)
+                if(retry===0&&attempts<POI_SEARCH_LIMITS.maxAttempts&&useFallback()){await pause(this.retryDelayMs,signal);continue}
+                break
+              }
+              stage='json'
+              const data=object(JSON.parse(body))
+              stage='schema'
               if(attemptSignal.aborted)throw Error('late-response')
               if(!data||!Array.isArray(data.elements))throw Error('invalid-response')
               const stamp=object(data.osm3s)?.timestamp_osm_base
-              payload={elements:data.elements,remark: data.remark!==undefined&&data.remark!==null&&data.remark!=='',timestamp:typeof stamp==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(stamp)&&Number.isFinite(Date.parse(stamp))?new Date(stamp).toISOString():undefined}
+              observedTimestamp=typeof stamp==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(stamp)&&Number.isFinite(Date.parse(stamp))?new Date(stamp).toISOString():undefined
+              if(this.maxDataAgeHours!==undefined){
+                const age=observedTimestamp?this.now()-Date.parse(observedTimestamp):NaN
+                if(!Number.isFinite(age)||age< -300000||age>this.maxDataAgeHours*3600000){
+                  outcome=!Number.isFinite(age)||age< -300000?'provider-timestamp-unverified':'provider-data-stale'
+                  diagnostics.add(outcome)
+                  if(retry===0&&attempts<POI_SEARCH_LIMITS.maxAttempts&&useFallback()){await pause(this.retryDelayMs,signal);continue}
+                  break
+                }
+              }
+              payload={elements:data.elements,remark:data.remark!==undefined&&data.remark!==null&&data.remark!=='',timestamp:observedTimestamp}
+              outcome=payload.remark?'provider-partial':'ok'
               break
-            }catch{
-              diagnostics.add(signal.aborted?'cancelled-or-deadline':'provider-response-error')
+            }catch(error){
+              if(signal.aborted)outcome='cancelled-or-deadline'
+              else if(attemptDeadline.aborted)outcome='provider-timeout'
+              else if(error instanceof BoundedResponseError)outcome=error.code==='too-large'?'provider-response-too-large':error.code==='invalid-encoding'?'provider-invalid-encoding':'provider-missing-body'
+              else if(stage==='transport'){
+                const code=object(object(error)?.cause)?.code
+                outcome=code==='ENOTFOUND'||code==='EAI_AGAIN'?'provider-dns-error':
+                  typeof code==='string'&&['CERT_HAS_EXPIRED','DEPTH_ZERO_SELF_SIGNED_CERT','UNABLE_TO_VERIFY_LEAF_SIGNATURE','UNABLE_TO_GET_ISSUER_CERT_LOCALLY','ERR_TLS_CERT_ALTNAME_INVALID','SELF_SIGNED_CERT_IN_CHAIN'].includes(code)?'provider-tls-error':
+                  code==='UND_ERR_CONNECT_TIMEOUT'||code==='UND_ERR_HEADERS_TIMEOUT'||code==='UND_ERR_BODY_TIMEOUT'?'provider-timeout':'provider-transport-error'
+              }else if(stage==='json')outcome=mediaKind==='html'?'provider-html-response':'provider-invalid-json'
+              else if(stage==='schema')outcome='provider-invalid-schema'
+              else outcome='provider-body-error'
+              diagnostics.add(outcome)
+              if(retry===0&&attempts<POI_SEARCH_LIMITS.maxAttempts&&['provider-timeout','provider-transport-error','provider-dns-error','provider-tls-error'].includes(outcome)&&useFallback()){if(!signal.aborted)await pause(this.retryDelayMs,signal);continue}
               break
+            }finally{
+              try{this.trace({provider,partition:index+1,plannedPartitions:plan.totalPartitions,attempt:attempts,queryBytes:Buffer.byteLength(plan.queries[index].query),elapsedMs:Math.round(performance.now()-started),outcome,httpStatus,mediaKind,responseBytes,osmTimestamp:observedTimestamp,elements:payload?.elements.length})}catch{/* Logging must never affect search results. */}
             }
           }
           if(!payload){gaps.push(gap);continue}

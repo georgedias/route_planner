@@ -2,6 +2,10 @@
   import { createPinnedClockRules } from './services/planning/pinnedClockRules'
   import { defineAsyncComponent, computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import CheckpointHelp from './components/CheckpointHelp.vue'
+  import PoiDiscoveryPanel from './components/PoiDiscoveryPanel.vue'
+  import { facilityKey, type DiscoveredFacility } from './services/poi/discoveryProjection'
+  import { poiMapData, poiName, poiDetailRows, safePoiWebsite } from './services/poi/poiMapPresentation'
+  import type { CategoryId } from '@endurance-route-planner/shared'
   import * as maplibregl from 'maplibre-gl'
   import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
   import type { Map as MlMap, GeoJSONSource } from 'maplibre-gl'
@@ -231,6 +235,15 @@
     distanceFromRouteKm: number
     distanceAlongRouteKm: number
   }
+  const discoveryMode = ref<'traditional' | 'enhanced'>('traditional')
+  const enhancedPlaces = ref<readonly DiscoveredFacility[]>([])
+  const enhancedCategory = ref<CategoryId|'all'>('all')
+  const enhancedCheckpointScope = ref(false)
+  const enhancedSelected = ref<string|null>(null)
+  const enhancedSourceId = 'enhanced-poi'
+  const enhancedLayers = ['enhanced-poi-points', 'enhanced-poi-clusters']
+  let enhancedRevision = 0
+  let enhancedDecorations = new Map<string, { marker: maplibregl.Marker; signature: string }>()
   const poiRadiusMeters = ref(1000)
   const poiCategories = ref<RestStopCategory[]>(['convenience', 'fuel', 'water'])
   const poiLoading = ref(false)
@@ -599,6 +612,8 @@
     refreshMap()
   }
   
+  watch(discoveryMode, () => { setEnhancedPlaces([], 'all', false); clearRestStopResults() }, { flush: 'sync' })
+
   const checkpointWarning = ref('')
   const creatingCheckpoint = ref(false)
   const creationTypeEditable = ref(false)
@@ -1097,6 +1112,113 @@
   }
   watch(poiResults, closeDiscoveryPopup, { flush: 'sync' })
 
+  // Enhanced discovery has its own clustered source and never mutates route data.
+  function clearEnhancedDecorations() {
+    enhancedDecorations.forEach(item => item.marker.remove())
+    enhancedDecorations.clear()
+  }
+  function setEnhancedPlaces(places: readonly DiscoveredFacility[], category: CategoryId|'all', checkpointScope: boolean) {
+    enhancedPlaces.value = discoveryMode.value === 'enhanced' ? places : []
+    enhancedCategory.value = category
+    enhancedCheckpointScope.value = checkpointScope
+    enhancedSelected.value = null
+    enhancedRevision++
+    closeDiscoveryPopup()
+    clearEnhancedDecorations()
+    const source = map?.getSource(enhancedSourceId) as GeoJSONSource | undefined
+    source?.setData(poiMapData(enhancedPlaces.value, category))
+  }
+  // DOM text avoids an additional glyph provider. MapLibre circles own hit testing;
+  // the count/symbol/label markers are pointer-transparent and only decorate rendered points.
+  function syncEnhancedDecorations() {
+    if (!map || !map.getSource(enhancedSourceId) || discoveryMode.value !== 'enhanced' || !enhancedPlaces.value.length || !map.isSourceLoaded(enhancedSourceId)) {
+      clearEnhancedDecorations()
+      return
+    }
+    const seen = new Set<string>()
+    for (const f of map.queryRenderedFeatures({layers: enhancedLayers})) {
+      if (f.geometry.type !== 'Point') continue
+      const cluster = !!f.properties.cluster
+      const key = cluster ? 'cluster:'+f.properties.cluster_id : String(f.properties.id)
+      if (seen.has(key)) continue
+      seen.add(key)
+      const position = f.geometry.coordinates as [number,number]
+      const symbol = cluster ? String(f.properties.point_count) : String(f.properties.symbol)
+      const name = !cluster && settings.poiPreferences.showLabels ? String(f.properties.name) : ''
+      const signature = JSON.stringify([position,symbol,name])
+      const old = enhancedDecorations.get(key)
+      if (old?.signature === signature) continue
+      old?.marker.remove()
+      const el = document.createElement('div')
+      el.className = 'enhanced-map-decoration'
+      el.setAttribute('aria-hidden','true')
+      el.style.pointerEvents = 'none'
+      const glyph = document.createElement('span')
+      glyph.className = 'enhanced-map-glyph'
+      glyph.textContent = symbol
+      el.append(glyph)
+      if (name) {
+        const label = document.createElement('span')
+        label.className = 'enhanced-map-label'
+        label.textContent = name
+        el.append(label)
+      }
+      const marker = new maplibregl.Marker({element:el,anchor:'center'}).setLngLat(position).addTo(map)
+      el.style.pointerEvents = 'none'
+      enhancedDecorations.set(key,{marker,signature})
+    }
+    enhancedDecorations.forEach((item,key)=>{if(!seen.has(key)){item.marker.remove();enhancedDecorations.delete(key)}})
+  }
+  watch(()=>store.route.distanceUnit,()=>{if(enhancedSelected.value)showEnhancedPopup(enhancedSelected.value)})
+  watch(()=>settings.poiPreferences.showLabels,()=>{clearEnhancedDecorations();syncEnhancedDecorations()})
+  function showEnhancedPopup(key: string, focus = false) {
+    const place = enhancedPlaces.value.find(p=>facilityKey(p.facility)===key)
+    if (!map || !mapReady.value || !place || discoveryMode.value !== 'enhanced' || selectingDestination.value || routePreview.value) return
+    closeDiscoveryPopup()
+    enhancedSelected.value = key
+    const content = document.createElement('div')
+    content.className = 'route-discovery-menu panel'
+    const title = document.createElement('strong')
+    title.textContent = poiName(place)
+    content.append(title)
+    for (const row of poiDetailRows(place,(km,precision)=>displayDistance(km,precision)+' '+unitLabel.value,enhancedCheckpointScope.value)) {
+      const el = document.createElement('div')
+      el.className = 'poi-result-meta'
+      el.textContent = row
+      content.append(el)
+    }
+    const website = safePoiWebsite(place.facility.website)
+    if (website) {
+      const link = document.createElement('a')
+      link.href = website; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'Mapped website'
+      content.append(link)
+    }
+    const position: [number,number] = [...place.facility.position]
+    if (focus) map.easeTo({center:position,zoom:Math.max(map.getZoom(),16)})
+    const popup = new maplibregl.Popup({className:'route-discovery-popup',closeOnClick:false,maxWidth:'310px',offset:14})
+    discoveryPopup = popup
+    popup.setLngLat(position).setDOMContent(content).addTo(map)
+    popup.on('close',()=>{if(discoveryPopup===popup){discoveryPopup=null;enhancedSelected.value=null}})
+  }
+  function handleEnhancedHit(point: maplibregl.Point, expand: boolean): boolean {
+    if (!map || discoveryMode.value !== 'enhanced' || !map.getSource(enhancedSourceId)) return false
+    const hit = map.queryRenderedFeatures(point,{layers:enhancedLayers})[0]
+    if (!hit) return false
+    // Consume even a stale marker during source replacement; never create a split.
+    if (!map.isSourceLoaded(enhancedSourceId)) return true
+    if (!hit.properties.cluster) {showEnhancedPopup(String(hit.properties.id));return true}
+    if (expand && hit.geometry.type==='Point') {
+      const source = map.getSource(enhancedSourceId) as GeoJSONSource
+      const currentMap = map, revision = enhancedRevision
+      const center = hit.geometry.coordinates as [number,number]
+      closeDiscoveryPopup()
+      void source.getClusterExpansionZoom(Number(hit.properties.cluster_id)).then(zoom=>{
+        if (map===currentMap && revision===enhancedRevision && discoveryMode.value==='enhanced' && !selectingDestination.value && !routePreview.value) currentMap.easeTo({center,zoom})
+      }).catch(()=>{/* Cluster may be invalidated during replacement. */})
+    }
+    return true
+  }
+
   // Push current reactive route/checkpoint data into the existing MapLibre sources.
   function refreshMap() {
     if (!map || !mapReady.value) return
@@ -1210,6 +1332,10 @@
             'circle-stroke-color': '#ffffff',
           },
         })
+        map.addSource(enhancedSourceId, {type:'geojson',data:poiMapData(enhancedPlaces.value,enhancedCategory.value),cluster:true,clusterRadius:45,clusterMaxZoom:15})
+        map.addLayer({id:'enhanced-poi-clusters',type:'circle',source:enhancedSourceId,filter:['has','point_count'],paint:{'circle-radius':18,'circle-color':'#17648a','circle-stroke-width':2,'circle-stroke-color':'#fff'}})
+        map.addLayer({id:'enhanced-poi-points',type:'circle',source:enhancedSourceId,filter:['!', ['has','point_count']],paint:{'circle-radius':10,'circle-color':['get','color'],'circle-stroke-width':2,'circle-stroke-color':'#fff'}})
+        map.on('render',syncEnhancedDecorations)
         map.addSource('route-modification-preview', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
         map.addLayer({ id: 'preview-affected', type: 'line', source: 'route-modification-preview', filter: ['==', ['get', 'role'], 'affected'], paint: { 'line-color': '#f2b34d', 'line-width': 7, 'line-dasharray': [2, 1] } }, 'checkpoint-circles')
         map.addLayer({ id: 'preview-candidate', type: 'line', source: 'route-modification-preview', filter: ['==', ['get', 'role'], 'candidate'], paint: { 'line-color': '#36d399', 'line-width': 5, 'line-dasharray': [2, 1] } }, 'checkpoint-circles')
@@ -1218,6 +1344,7 @@
         map.on('click', (e) => {
           if (selectingDestination.value) { pickDestination(e.lngLat.lng, e.lngLat.lat); return }
           if (!map || routePreview.value || store.route.coordinates.length < 2) return
+          if (handleEnhancedHit(e.point,true)) return
           // Clicking a discovered place selects that marker; it must not also add a split.
           const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
           if (discovered) { showDiscoveryPopup(String(discovered.properties.id)); return }
@@ -1240,6 +1367,7 @@
         map.on('contextmenu', (e) => {
           if (selectingDestination.value) { e.preventDefault(); e.originalEvent.preventDefault(); return }
           if (!map || routePreview.value) return
+          if (handleEnhancedHit(e.point,false)) {e.preventDefault();e.originalEvent.preventDefault();return}
           const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
           if (!discovered) return
           e.preventDefault()
@@ -1486,7 +1614,7 @@
     initMap()
     if (new URLSearchParams(window.location.search).has('rwgps')) void openRideWithGps()
   })
-  onBeforeUnmount(() => { stopDestinationSelection(); closeDiscoveryPopup(); previewLabels.forEach(marker => marker.remove()); map?.remove() })
+  onBeforeUnmount(() => { enhancedRevision++; clearEnhancedDecorations(); stopDestinationSelection(); closeDiscoveryPopup(); previewLabels.forEach(marker => marker.remove()); map?.remove() })
 </script>
 
 <template>
@@ -2141,7 +2269,15 @@
           </div>
         </div>
         <div class="poi-panel panel">
-          <div class="panel-heading">⌖ Rest stop discovery</div>
+          <div class="panel-heading">⌖ Point of interest discovery</div>
+          <label class="poi-mode-label"><span>Discovery mode</span>
+            <select v-model="discoveryMode" :disabled="poiLoading">
+              <option value="traditional">Traditional Rest Stops</option>
+              <option value="enhanced">Enhanced POI Discovery</option>
+            </select>
+          </label>
+          <PoiDiscoveryPanel v-if="discoveryMode === 'enhanced'" :route="store.route" :actual-distance-km="store.distanceKm" :selected-key="enhancedSelected" :map-ready="mapReady" @places="setEnhancedPlaces" @focus="key => showEnhancedPopup(key,true)" />
+          <template v-else>
           <p>Find mapped places within the selected distance of your route.</p>
           <label class="poi-radius-label">Search radius
             <select v-model.number="poiRadiusMeters">
@@ -2178,6 +2314,7 @@
             </article>
           </div>
           <small class="integration-note">Place data comes from OpenStreetMap and may be incomplete or out of date. Route geometry is sent to the OpenStreetMap search service. Distances from the route are straight-line estimates, not road detours.</small>
+          </template>
         </div>
       </aside>
     </main>
@@ -2422,6 +2559,9 @@
   gap: 10px;
 }
 .poi-radius-label select { min-width: 0; }
+/* Give the long discovery mode names the full control width on narrow sidebars. */
+.poi-mode-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.poi-mode-label select { flex: 1 1 195px; min-width: 0; margin-top: 0; }
 .poi-search-btn { width: 100%; }
 .poi-feedback { margin-top: 8px; color: var(--muted, #9aa8b7); font-size: 0.82rem; line-height: 1.4; }
 .poi-error { color: #f87171; }

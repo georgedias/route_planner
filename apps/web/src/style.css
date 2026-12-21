@@ -1356,3 +1356,10 @@ td:first-child {
 @media (prefers-reduced-motion: reduce) {
   .route-undo-btn { animation: none; }
 }
+
+/* POI decorations are read-only and pointer-transparent; circles own hit testing. */
+.enhanced-map-decoration { width: 0; height: 0; pointer-events: none; }
+.enhanced-map-glyph { position: absolute; top: 0; left: 0; transform: translate(-50%,-50%); font: 700 11px Arial,sans-serif; color: white; white-space: nowrap; pointer-events: none; }
+.enhanced-map-label { position: absolute; top: 13px; left: 0; transform: translateX(-50%); font: 600 11px Arial,sans-serif; color: white; background: #142334e6; padding: 2px 5px; border-radius: 3px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.route-discovery-menu { overflow-wrap: anywhere; }
+.route-discovery-menu a { color: #8dc9ff; text-decoration: underline; }

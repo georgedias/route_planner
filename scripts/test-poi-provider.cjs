@@ -9,12 +9,13 @@ const ts=apiRequire('typescript')
 const {Module,ValidationPipe}=apiRequire('@nestjs/common')
 const {NestFactory}=apiRequire('@nestjs/core')
 const oldLoader=require.extensions['.ts']
-let PoiSearchService,configuredPoiEndpoint,OverpassBudget,sharedOverpassBudget,PoiSearchController,RestStopDiscoveryService,RestStopDiscoveryController,createApiRateLimiter
+let PoiSearchService,configuredPoiEndpoint,configuredFallback,OverpassBudget,sharedOverpassBudget,PoiSearchController,RestStopDiscoveryService,RestStopDiscoveryController,createApiRateLimiter
 try {
  require.extensions['.ts']=(mod,file)=>mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,experimentalDecorators:true,emitDecoratorMetadata:true}}).outputText,file)
  const load=x=>apiRequire('./src/rest-stop-discovery/'+x+'.ts')
  ;({PoiSearchService,configuredPoiEndpoint}=load('poi-search.service'))
  ;({OverpassBudget,sharedOverpassBudget}=load('overpass-budget'))
+ ;({configuredFallback}=load('poiProviderCoverage'))
  ;({PoiSearchController}=load('poi-search.controller'))
  ;({RestStopDiscoveryService}=load('rest-stop-discovery.service'))
  ;({RestStopDiscoveryController}=load('rest-stop-discovery.controller'))
@@ -184,4 +185,110 @@ test('POIP-025 original corridor long-route filtering yields without exceeding f
  const start=performance.now()
  const r=await service.search(req(undefined,{shape:{kind:'corridor',coordinates:points}}))
  assert.equal(r.status,'complete');assert.equal(r.candidates.length,0);console.log('500 outside-radius candidates × 10,000 edges diagnostic ms:',(performance.now()-start).toFixed(1))
+})
+test('POIP-026 response failures are distinguished without leaking provider bodies',async()=>{
+ const cases=[
+  [()=>new Response('<html>SECRET_BODY</html>',{headers:{'content-type':'text/html'}}),'provider-html-response'],
+  [()=>new Response('SECRET_BODY',{headers:{'content-type':'application/json'}}),'provider-invalid-json'],
+  [()=>new Response(JSON.stringify({remark:'SECRET_BODY'})),'provider-invalid-schema'],
+  [()=>new Response(null),'provider-missing-body'],
+  [()=>new Response(Uint8Array.of(255)),'provider-invalid-encoding'],
+  [()=>new Response('SECRET_BODY',{headers:{'content-length':'4194305'}}),'provider-response-too-large'],
+  [()=>new Response(new ReadableStream({start(c){c.error(Error('SECRET_BODY'))}})),'provider-body-error'],
+ ]
+ for(const [handler,code] of cases){
+  const traces=[],{service,calls}=setup(handler,{trace:r=>traces.push(r)})
+  const r=await service.search(req())
+  assert.equal(r.status,'failed');assert.deepEqual(r.diagnostics,[code]);assert.equal(calls.length,1)
+  assert.equal(traces.length,1);assert.equal(traces[0].outcome,code);assert.equal(traces[0].httpStatus,200)
+  assert(!JSON.stringify([r,traces]).includes('SECRET_BODY'));assert(!JSON.stringify(traces).includes('fixture.invalid'))
+ }
+})
+test('POIP-027 transport, DNS, TLS and deadline failures are distinct',async()=>{
+ for(const [cause,code] of [['ENOTFOUND','provider-dns-error'],['CERT_HAS_EXPIRED','provider-tls-error'],['UND_ERR_CONNECT_TIMEOUT','provider-timeout'],['ECONNRESET','provider-transport-error']]){
+  const {service}=setup(()=>{throw new Error('SECRET',{cause:{code:cause}})})
+  const r=await service.search(req());assert.deepEqual(r.diagnostics,[code]);assert(!JSON.stringify(r).includes('SECRET'))
+ }
+ const {service}=setup(async()=>{await new Promise(r=>setTimeout(r,20));return payload()},{attemptMs:5})
+ assert.deepEqual((await service.search(req())).diagnostics,['provider-timeout'])
+})
+test('POIP-028 traces report bounded metadata, timestamps, and HTTP outcomes',async()=>{
+ const traces=[]
+ const {service}=setup(n=>n===1?new Response('SECRET',{status:503}):payload([node(1)]),{trace:r=>traces.push(r)})
+ assert.equal((await service.search(req())).status,'complete')
+ assert.equal(traces.length,2);assert.equal(traces[0].httpStatus,503);assert.equal(traces[0].outcome,'provider-http-error')
+ assert.equal(traces[1].outcome,'ok');assert.equal(traces[1].partition,1);assert.equal(traces[1].plannedPartitions,1)
+ assert.equal(traces[1].osmTimestamp,'2026-12-01T00:00:00.000Z');assert.equal(traces[1].elements,1)
+ assert(traces[1].queryBytes>0);assert(traces[1].responseBytes>0);assert(traces[1].elapsedMs>=0)
+ assert(!JSON.stringify(traces).includes('SECRET'));assert(!JSON.stringify(traces).includes('around:'))
+ const b=setup(()=>payload(),{trace:()=>{throw Error('logging unavailable')}})
+ assert.equal((await b.service.search(req())).status,'complete')
+})
+const databaseError=()=>new Response('<html><head><title>OSM3S Response</title></head><body><p>Error: runtime error: open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base Unix_Socket::7 </p></body></html>',{headers:{'content-type':'text/html'}})
+const alternate={endpoint:'https://alternate.invalid/api/interpreter',coverage:[-103,36,-94,41]}
+const kansas=[[-96.1,38.1],[-96.2,38.2]]
+test('POIP-029 fallback qualification is opt-in, HTTPS and explicit coverage',()=>{
+ assert.equal(configuredFallback({}),undefined)
+ const env={ERP_POI_OVERPASS_FALLBACK_URL:alternate.endpoint,ERP_POI_OVERPASS_FALLBACK_COVERAGE:'bbox',ERP_POI_OVERPASS_FALLBACK_BBOX:'-103,36,-94,41'}
+ assert.deepEqual(configuredFallback(env),alternate)
+ assert.equal(configuredFallback({...env,ERP_POI_OVERPASS_FALLBACK_COVERAGE:'global'}).coverage,'global')
+ for(const change of [{ERP_POI_OVERPASS_FALLBACK_COVERAGE:''},{ERP_POI_OVERPASS_FALLBACK_BBOX:'-94,36,-103,41'},{ERP_POI_OVERPASS_FALLBACK_BBOX:'-103,,0,41'},{ERP_POI_OVERPASS_FALLBACK_URL:'http://insecure.invalid'}])assert.throws(()=>configuredFallback({...env,...change}))
+ assert.throws(()=>new PoiSearchService({endpoint:alternate.endpoint,fallback:alternate}))
+})
+test('POIP-030 dispatcher database error is classified and same partition retried on qualified alternate',async()=>{
+ const traces=[],{service,calls}=setup(n=>n===1?databaseError():payload(),{fallback:alternate,trace:r=>traces.push(r)})
+ const r=await service.search(req(kansas))
+ assert.equal(r.status,'complete');assert.equal(r.coverage.completedPartitions,2)
+ assert.deepEqual(r.diagnostics,['provider-database-unavailable','provider-failover'])
+ assert.deepEqual(calls.map(c=>c.url),['https://fixture.invalid/api/interpreter',alternate.endpoint,alternate.endpoint])
+ assert.equal(calls[0].init.body.get('data'),calls[1].init.body.get('data'))
+ assert.deepEqual(traces.map(t=>t.provider),['primary','fallback','fallback'])
+ assert(!JSON.stringify([r,traces]).includes('/opt/osm'))
+})
+test('POIP-031 alternate outside full scope or near buffered boundary is not called',async()=>{
+ for(const centers of [[[-96,38],[0,0]],[[-103,38]],[[-102.999,38]]]){
+  const {service,calls}=setup(()=>databaseError(),{fallback:alternate})
+  const r=await service.search(req(centers));assert.equal(r.status,'failed');assert(r.diagnostics.includes('provider-database-unavailable'));assert(calls.every(c=>c.url==='https://fixture.invalid/api/interpreter'))
+ }
+ const {service,calls}=setup(()=>databaseError(),{fallback:alternate})
+ const r=await service.search(req(undefined,{shape:{kind:'corridor',coordinates:[[-102.98,38],[-102.98,39]]}}))
+ assert.equal(r.status,'failed');assert(calls.every(c=>c.url==='https://fixture.invalid/api/interpreter'))
+})
+test('POIP-032 primary cooldown reuses alternate without bypassing coverage',async()=>{
+ let now=0
+ const {service,calls}=setup(n=>n===1?databaseError():payload(),{fallback:alternate,now:()=>now,budget:new OverpassBudget(()=>now)})
+ assert.equal((await service.search(req([kansas[0]]))).status,'complete')
+ assert.equal((await service.search(req([kansas[1]]))).status,'complete')
+ assert.equal(calls[2].url,alternate.endpoint)
+ assert.equal((await service.search(req([[0,0]]))).status,'complete');assert.equal(calls[3].url,'https://fixture.invalid/api/interpreter')
+ now=60001
+ assert.equal((await service.search(req([[-96,38]]))).status,'complete');assert.equal(calls[4].url,'https://fixture.invalid/api/interpreter')
+})
+test('POIP-033 rate limit, generic HTML and invalid queries never trigger alternate',async()=>{
+ for(const response of [()=>new Response('',{status:429}),()=>new Response('<html>unknown</html>',{headers:{'content-type':'text/html'}}),()=>new Response('syntax error',{status:400})]){
+  const {service,calls}=setup(response,{fallback:alternate})
+  await service.search(req([kansas[0]]))
+  assert.equal(calls.length,1);assert.equal(calls[0].url,'https://fixture.invalid/api/interpreter')
+ }
+})
+test('POIP-034 alternate remains within total attempt budget and reports omitted partitions',async()=>{
+ const {service,calls}=setup(n=>n===1?databaseError():payload(),{fallback:alternate})
+ const r=await service.search(req(Array.from({length:5},()=>kansas[0])))
+ assert.equal(calls.length,4);assert.equal(r.status,'partial');assert.equal(r.coverage.completedPartitions,3)
+ assert(r.diagnostics.includes('attempt-limit'));assert(r.coverage.truncated)
+})
+test('POIP-035 optional freshness policy fails over stale primary and rejects stale or missing alternate data',async()=>{
+ const now=Date.parse('2026-12-20T00:00:00Z'),fresh=()=>payload([], {osm3s:{timestamp_osm_base:'2026-12-19T00:00:00Z'}})
+ const a=setup(n=>n===1?payload([node(1)]):fresh(),{fallback:alternate,maxDataAgeHours:168,now:()=>now})
+ const r=await a.service.search(req([kansas[0]]));assert.equal(r.status,'complete');assert.equal(r.candidates.length,0)
+ assert.deepEqual(r.diagnostics,['provider-data-stale','provider-failover']);assert.equal(r.osmTimestamp,'2026-12-19T00:00:00.000Z')
+ const b=setup(n=>n===1?payload():payload([],{osm3s:{}}),{fallback:alternate,maxDataAgeHours:168,now:()=>now})
+ const failed=await b.service.search(req([kansas[0]]));assert.equal(failed.status,'failed');assert(failed.diagnostics.includes('provider-timestamp-unverified'))
+ assert.throws(()=>new PoiSearchService({endpoint:'https://fixture.invalid',maxDataAgeHours:0}))
+})
+test('POIP-036 cached data expires when freshness threshold passes even before cache TTL',async()=>{
+ let now=Date.parse('2026-12-01T00:59:59Z')
+ const {service,calls}=setup(()=>payload(),{maxDataAgeHours:1,now:()=>now})
+ assert.equal((await service.search(req())).status,'complete');now+=2000
+ const r=await service.search(req());assert.equal(r.status,'failed');assert.equal(r.fromCache,false);assert.equal(calls.length,2)
 })

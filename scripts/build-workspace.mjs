@@ -15,5 +15,13 @@ function run(args) {
 try {
  run([fileURLToPath(new URL('./generate-build-metadata.mjs',import.meta.url)),target])
  if (target === 'web') { run([require.resolve('vue-tsc/bin/vue-tsc.js'),'-b']); run([require.resolve('vite/package.json').replace(/package\.json$/,'bin/vite.js'),'build']) }
- else run([require.resolve('@nestjs/cli/bin/nest.js'),'build'])
+ else {
+  run([require.resolve('@nestjs/cli/bin/nest.js'),'build'])
+  // Shared TypeScript contracts make the API emit relative to the monorepo root.
+  // Keep the existing production/Docker entry point stable and fail if emit is missing.
+  const entry = new URL('../apps/api/dist/apps/api/src/main.js', import.meta.url)
+  readFileSync(entry)
+  writeFileSync(new URL('../apps/api/dist/main.js', import.meta.url),
+   "'use strict'\nrequire('./apps/api/src/main.js')\n")
+ }
 } finally { writeFileSync(metadata,original) }

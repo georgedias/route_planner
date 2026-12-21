@@ -3,9 +3,11 @@
   import { defineAsyncComponent, computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import CheckpointHelp from './components/CheckpointHelp.vue'
   import PoiDiscoveryPanel from './components/PoiDiscoveryPanel.vue'
+  import PoiDiscoveryHelp from './components/PoiDiscoveryHelp.vue'
   import { facilityKey, type DiscoveredFacility } from './services/poi/discoveryProjection'
-  import { poiMapData, poiName, poiDetailRows, safePoiWebsite } from './services/poi/poiMapPresentation'
-  import type { CategoryId } from '@endurance-route-planner/shared'
+  import { poiMapData } from './services/poi/poiMapPresentation'
+  import { enhancedModificationPlaces, enhancedModificationSelection, canModifyAtPoi, buildEnhancedPoiPopup, type EnhancedPopupMode } from './services/poi/poiModification'
+  import { poiRadiusMeters as enhancedPoiRadiusMeters, poiTraditionalRadiusOptions, type CategoryId } from '@endurance-route-planner/shared'
   import * as maplibregl from 'maplibre-gl'
   import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
   import type { Map as MlMap, GeoJSONSource } from 'maplibre-gl'
@@ -250,6 +252,8 @@
   const poiError = ref('')
   const poiNotice = ref('')
   const poiResults = ref<RestStopCandidate[]>([])
+  const modificationPlaces = computed(() => discoveryMode.value === 'enhanced' ? enhancedModificationPlaces(enhancedPlaces.value) : poiResults.value)
+  let enhancedPopupMode: EnhancedPopupMode = 'details'
   const pendingRestStop = ref<{ place: RestStopCandidate; checkpointName: string; differenceKm: number; thresholdKm: number } | null>(null)
   const poiCategoryOptions: { value: RestStopCategory; label: string }[] = [
     { value: 'convenience', label: 'Convenience stores & supermarkets' },
@@ -1169,33 +1173,24 @@
     }
     enhancedDecorations.forEach((item,key)=>{if(!seen.has(key)){item.marker.remove();enhancedDecorations.delete(key)}})
   }
-  watch(()=>store.route.distanceUnit,()=>{if(enhancedSelected.value)showEnhancedPopup(enhancedSelected.value)})
+  watch(()=>store.route.distanceUnit,()=>{if(enhancedSelected.value)showEnhancedPopup(enhancedSelected.value,false,enhancedPopupMode)})
   watch(()=>settings.poiPreferences.showLabels,()=>{clearEnhancedDecorations();syncEnhancedDecorations()})
-  function showEnhancedPopup(key: string, focus = false) {
+  function showEnhancedPopup(key: string, focus = false, mode: EnhancedPopupMode = 'details') {
     const place = enhancedPlaces.value.find(p=>facilityKey(p.facility)===key)
-    if (!map || !mapReady.value || !place || discoveryMode.value !== 'enhanced' || selectingDestination.value || routePreview.value) return
+    if (!map || !mapReady.value || !place || discoveryMode.value !== 'enhanced' || selectingDestination.value || routePreview.value || routeModificationOpen.value || autoComputeOpen.value || store.transactionBusy) return
     closeDiscoveryPopup()
+    enhancedPopupMode = mode
     enhancedSelected.value = key
-    const content = document.createElement('div')
-    content.className = 'route-discovery-menu panel'
-    const title = document.createElement('strong')
-    title.textContent = poiName(place)
-    content.append(title)
-    for (const row of poiDetailRows(place,(km,precision)=>displayDistance(km,precision)+' '+unitLabel.value,enhancedCheckpointScope.value)) {
-      const el = document.createElement('div')
-      el.className = 'poi-result-meta'
-      el.textContent = row
-      content.append(el)
-    }
-    const website = safePoiWebsite(place.facility.website)
-    if (website) {
-      const link = document.createElement('a')
-      link.href = website; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'Mapped website'
-      content.append(link)
-    }
+    const revision = enhancedRevision, routeAtOpen = JSON.stringify(store.route)
+    const popup = new maplibregl.Popup({className:'route-discovery-popup',closeOnClick:false,maxWidth:'310px',offset:14})
+    const current = () => discoveryPopup===popup && revision===enhancedRevision && routeAtOpen===JSON.stringify(store.route) && discoveryMode.value==='enhanced' && !selectingDestination.value && !routePreview.value && !routeModificationOpen.value && !autoComputeOpen.value && !store.transactionBusy
+    const content = buildEnhancedPoiPopup(document,place,mode,(km,precision)=>displayDistance(km,precision)+' '+unitLabel.value,enhancedCheckpointScope.value,canModifyAtPoi(store.route),requestedMode=>{
+      if (!current()) return
+      const selection = enhancedModificationSelection(enhancedPlaces.value,key,requestedMode,store.route)
+      if(selection)openRouteModification(selection)
+    },()=>{if(current())showEnhancedPopup(key,false,'details')})
     const position: [number,number] = [...place.facility.position]
     if (focus) map.easeTo({center:position,zoom:Math.max(map.getZoom(),16)})
-    const popup = new maplibregl.Popup({className:'route-discovery-popup',closeOnClick:false,maxWidth:'310px',offset:14})
     discoveryPopup = popup
     popup.setLngLat(position).setDOMContent(content).addTo(map)
     popup.on('close',()=>{if(discoveryPopup===popup){discoveryPopup=null;enhancedSelected.value=null}})
@@ -1206,7 +1201,7 @@
     if (!hit) return false
     // Consume even a stale marker during source replacement; never create a split.
     if (!map.isSourceLoaded(enhancedSourceId)) return true
-    if (!hit.properties.cluster) {showEnhancedPopup(String(hit.properties.id));return true}
+    if (!hit.properties.cluster) {showEnhancedPopup(String(hit.properties.id),false,expand?'details':'actions');return true}
     if (expand && hit.geometry.type==='Point') {
       const source = map.getSource(enhancedSourceId) as GeoJSONSource
       const currentMap = map, revision = enhancedRevision
@@ -1621,7 +1616,7 @@
   <div v-if="store.transactionBusy" role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#172a3b;color:white;padding:12px;text-align:center">Saving route transaction…</div>
   <div class="app-shell" :inert="store.transactionBusy || undefined">
     <AutoComputeDialog v-if="autoComputeOpen" :route="store.route" :workspace-key="workspaceAccount ? 'rwgps:' + workspaceAccount.id : 'guest'" :apply-plan="store.applyAutoCompute" @close="autoComputeOpen = false" />
-    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="poiResults" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
+    <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="modificationPlaces" :enhanced="discoveryMode === 'enhanced'" :discovery-radius-km="enhancedPoiRadiusMeters(settings.poiPreferences.radiusId) / 1000" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
       <section class="confirmation-modal panel" role="alertdialog" aria-modal="true" aria-labelledby="copy-guest-title" aria-describedby="copy-guest-note" @keydown.tab.prevent="cycleCopyGuestFocus">
@@ -2269,7 +2264,7 @@
           </div>
         </div>
         <div class="poi-panel panel">
-          <div class="panel-heading">⌖ Point of interest discovery</div>
+          <div class="panel-heading">⌖ Point of interest discovery <PoiDiscoveryHelp /></div>
           <label class="poi-mode-label"><span>Discovery mode</span>
             <select v-model="discoveryMode" :disabled="poiLoading">
               <option value="traditional">Traditional Rest Stops</option>
@@ -2281,10 +2276,7 @@
           <p>Find mapped places within the selected distance of your route.</p>
           <label class="poi-radius-label">Search radius
             <select v-model.number="poiRadiusMeters">
-              <option :value="500">500 m</option>
-              <option :value="1000">1 km</option>
-              <option :value="2000">2 km</option>
-              <option :value="5000">5 km</option>
+              <option v-for="radius in poiTraditionalRadiusOptions(unitLabel)" :key="radius.meters" :value="radius.meters">{{ radius.label }}</option>
             </select>
           </label>
           <div class="poi-options">

@@ -92,6 +92,31 @@ Transient HTTP failures (408, 429, 500, 502, 503 and 504), timeouts, connection 
 
 Route coordinates are sent to the configured Overpass service. OpenStreetMap data may be incomplete or stale; mapped opening-hours text is not a live open/closed status. Distance from the route is a straight-line estimate, not a road detour. Keep OpenStreetMap attribution visible. Hosted Overpass acceptance testing remains pending.
 
+## Enhanced POI Discovery — approved provider registry
+
+`POST /api/v1/pois/search` uses an optional ordered, API-side registry, configured with `ERP_POI_OVERPASS_PROVIDERS` (JSON array, maximum eight providers). Each entry has a unique safe diagnostic `id`, an approved HTTPS `endpoint` without credentials/query/fragment, and `coverage`: either `"global"` or a qualified rectangle `[west, south, east, north]` in decimal degrees.
+
+Example (illustrative endpoints and coverage; replace with operator-approved values):
+
+```json
+[
+  {"id":"central","endpoint":"https://central.example.invalid/api/interpreter","coverage":[-103,36,-94,41]},
+  {"id":"world","endpoint":"https://global.example.invalid/api/interpreter","coverage":"global"}
+]
+```
+
+For Windows Command Prompt, set the JSON on one line; do not escape the embedded double quotes with backslashes:
+
+```cmd
+set "ERP_POI_OVERPASS_PROVIDERS=[{"id":"central","endpoint":"https://central.example.invalid/api/interpreter","coverage":[-103,36,-94,41]},{"id":"world","endpoint":"https://global.example.invalid/api/interpreter","coverage":"global"}]"
+```
+
+Order determines preference among coverage-qualified endpoints. ERP checks the entire selected geometry, physical search radius and conservative simplification margin automatically. It does not use the browser's location or map tile provider to select an endpoint. A regional provider is not contacted for uncovered scopes, even if another region of the same route is covered. The first eligible endpoint is preferred, subject to the existing health-related cooldown and bounded failover. Multiple regions can be configured once; no per-route rectangle edits are needed. A rectangle is an operator assertion of complete provider coverage, not a guarantee of POI completeness or an automatically inferred coverage area.
+
+An explicit nonempty registry setting replaces the legacy Enhanced POI configuration (an explicit JSON empty array disables Enhanced POI providers). If the registry is unset or blank, the existing `ERP_POI_OVERPASS_URL` / `ERP_POI_OVERPASS_COVERAGE=global` and optional `ERP_POI_OVERPASS_FALLBACK_URL` / `ERP_POI_OVERPASS_FALLBACK_COVERAGE=global|bbox` / `ERP_POI_OVERPASS_FALLBACK_BBOX` remain supported. Invalid registry configuration fails closed; it does not silently enable the legacy endpoints. Restart the API after changing its environment.
+
+`ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS` and `ERP_POI_DIAGNOSTICS=true` continue to apply. Diagnostics identify the selected provider by registry ID, not by endpoint URL or route coordinates. All providers share the existing attempt ceiling, rate limit, deadline and freshness controls. This is full-scope selection; partition-level geographic failover is a subsequent increment. Traditional Rest Stops configuration and behavior are unchanged.
+
 ## Security and readiness
 
 Render serves the built frontend and API on one HTTPS origin when `ERP_RENDER_HOSTED=true`. `ERP_ACCESS_MODE=public` permits anonymous planner access; private mode (the runtime default) requires `ERP_ACCESS_USER` and `ERP_ACCESS_PASSWORD` (at least 24 characters). Ride with GPS routes still require individual OAuth authorization. `/healthz` is the generic hosted readiness probe; `/api/v1/health` reports database status. The database-free response is HTTP 200 with `database: not_configured` and `postgis: null`. The hosted referrer policy is `strict-origin-when-cross-origin` for OpenStreetMap tiles.

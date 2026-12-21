@@ -27,6 +27,9 @@ export const POI_ENTITIES: readonly EntityDefinition[] = Object.freeze([
   entity('fast-food','food-hydration','Fast food','sandwich'),
   entity('convenience','food-hydration','Convenience stores','store'),
   entity('supermarket','food-hydration','Supermarkets','shopping-cart'),
+  entity('variety-store','food-hydration','Discount and variety stores','store'),
+  entity('general-store','food-hydration','General stores','store'),
+  entity('grocery-store','food-hydration','Grocery stores','shopping-cart'),
   entity('drinking-water','food-hydration','Drinking water','droplet'),
   entity('bakery','food-hydration','Bakeries','croissant'),
   entity('hospital','medical-emergency','Hospitals','hospital'),
@@ -66,7 +69,7 @@ export function poiCategoryEntities(categoryId:CategoryId):readonly EntityId[] {
   return Object.freeze(POI_ENTITIES.filter(e=>e.categoryId===categoryId).map(e=>e.id))
 }
 export type PresetDefinition=Readonly<{id:PresetId;label:string;entityIds:readonly EntityId[]}>
-const traditional:readonly EntityId[]=Object.freeze(['convenience','supermarket','fuel','drinking-water'])
+const traditional:readonly EntityId[]=Object.freeze(['convenience','supermarket','fuel','drinking-water','variety-store','general-store','grocery-store'])
 const preset=(id:PresetId,label:string,ids:readonly EntityId[]):PresetDefinition=>
   Object.freeze({id,label,entityIds:Object.freeze([...ids])})
 export const POI_PRESETS:readonly PresetDefinition[]=Object.freeze([

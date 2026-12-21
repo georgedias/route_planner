@@ -1,6 +1,6 @@
 /** Execute versioned POI plans with a shared Overpass budget and explicit coverage.
  * Only complete, non-truncated results are cached. No public provider is enabled
- * implicitly: an operator must approve a global primary and any geographically qualified fallback.
+ * implicitly: an operator qualifies each endpoint once; the buffered route selects eligible providers.
  */
 import type { PoiFacility, PoiSearchResponseV1 } from '@endurance-route-planner/shared'
 import { createHash } from 'node:crypto'
@@ -8,14 +8,10 @@ import { compilePoiQueries } from './poiOsmQuery'
 import { createPoiRadiusFilter, SEARCH_RADIUS_METERS, POI_SEARCH_LIMITS } from './poiSearchGeometry'
 import { facilityIdentity, mergePoi, normalizePoi } from './poiNormalization'
 import { BoundedResponseError, readBoundedResponse } from './bounded-response'
-import { configuredFallback, coversPoiPlan, qualifiedEndpoint, type PoiProvider } from './poiProviderCoverage'
+import { configuredProviderRegistry, eligiblePoiProviders, validateProviderRegistry, type RegisteredPoiProvider, type PoiProvider } from './poiProviderCoverage'
 import { sharedOverpassBudget, type OverpassBudget } from './overpass-budget'
+export { configuredPoiEndpoint } from './poiProviderCoverage'
 
-export function configuredPoiEndpoint(env:NodeJS.ProcessEnv=process.env):string|undefined{
-  const raw=env.ERP_POI_OVERPASS_URL?.trim()
-  if(!raw||env.ERP_POI_OVERPASS_COVERAGE!=='global')return undefined
-  return qualifiedEndpoint(raw)
-}
 const ATTRIBUTION='© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)'
 const TRANSIENT=new Set([408,500,502,503,504])
 const CACHE_TTL=300000
@@ -28,16 +24,15 @@ const pause=(ms:number,signal:AbortSignal)=>new Promise<void>((resolve,reject)=>
 const object=(v:unknown):Record<string,unknown>|undefined=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:undefined
 type Fetcher=typeof fetch
 // Diagnostics deliberately exclude URLs, query text, coordinates, response bodies and raw exceptions.
-type AttemptTrace={provider:'primary'|'fallback';partition:number;plannedPartitions:number;attempt:number;queryBytes:number;elapsedMs:number;outcome:string;httpStatus?:number;mediaKind?:string;responseBytes?:number;osmTimestamp?:string;elements?:number}
-type Dependencies={maxDataAgeHours?:number;trace?:(record:AttemptTrace)=>void;endpoint?:string;fallback?:PoiProvider;budget?:OverpassBudget;fetcher?:Fetcher;now?:()=>number;deadlineMs?:number;attemptMs?:number;retryDelayMs?:number}
+type AttemptTrace={provider:string;partition:number;plannedPartitions:number;attempt:number;queryBytes:number;elapsedMs:number;outcome:string;httpStatus?:number;mediaKind?:string;responseBytes?:number;osmTimestamp?:string;elements?:number}
+type Dependencies={providers?:readonly RegisteredPoiProvider[];maxDataAgeHours?:number;trace?:(record:AttemptTrace)=>void;endpoint?:string;fallback?:PoiProvider;budget?:OverpassBudget;fetcher?:Fetcher;now?:()=>number;deadlineMs?:number;attemptMs?:number;retryDelayMs?:number}
 type Payload={elements:unknown[];remark:boolean;timestamp?:string}
 export class PoiSearchService {
   private readonly cache=new Map<string,{expires:number;value:PoiSearchResponseV1}>()
   private readonly budget:OverpassBudget
   private readonly now:()=>number
-  private readonly endpoint:string|undefined
-  private readonly fallback:PoiProvider|undefined
-  private primaryRetryAfter=0
+  private readonly providers:readonly RegisteredPoiProvider[]
+  private readonly retryAfter=new Map<string,number>()
   private readonly maxDataAgeHours:number|undefined
   private readonly fetcher:Fetcher
   private readonly deadlineMs:number
@@ -45,11 +40,14 @@ export class PoiSearchService {
   private readonly retryDelayMs:number
   private readonly trace:(record:AttemptTrace)=>void
   constructor(deps:Dependencies={}){
-    this.endpoint=Object.hasOwn(deps,'endpoint')?deps.endpoint:configuredPoiEndpoint()
-    this.fallback=Object.hasOwn(deps,'fallback')?deps.fallback:!Object.hasOwn(deps,'endpoint')?configuredFallback():undefined
-    if(this.fallback&&this.fallback.endpoint===this.endpoint)throw Error('POI fallback must be a different endpoint')
+    if(deps.providers!==undefined){
+      if(Object.hasOwn(deps,'endpoint')||Object.hasOwn(deps,'fallback'))throw Error('Use either the registry or legacy POI dependencies')
+      this.providers=validateProviderRegistry(deps.providers)
+    }else if(Object.hasOwn(deps,'endpoint')||Object.hasOwn(deps,'fallback')){
+      this.providers=validateProviderRegistry(deps.endpoint?[{id:'primary',endpoint:deps.endpoint,coverage:'global'},...(deps.fallback?[{id:'fallback',...deps.fallback}]:[])]:[])
+    }else this.providers=configuredProviderRegistry()
     const rawAge=process.env.ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS?.trim()
-    this.maxDataAgeHours=Object.hasOwn(deps,'maxDataAgeHours')?deps.maxDataAgeHours:!Object.hasOwn(deps,'endpoint')&&rawAge?Number(rawAge):undefined
+    this.maxDataAgeHours=Object.hasOwn(deps,'maxDataAgeHours')?deps.maxDataAgeHours:!Object.hasOwn(deps,'endpoint')&&deps.providers===undefined&&rawAge?Number(rawAge):undefined
     if(this.maxDataAgeHours!==undefined&&(!Number.isSafeInteger(this.maxDataAgeHours)||this.maxDataAgeHours<1||this.maxDataAgeHours>8760))throw Error('Invalid POI maximum data age')
     this.budget=deps.budget??sharedOverpassBudget
     this.now=deps.now??Date.now
@@ -71,9 +69,10 @@ export class PoiSearchService {
     const unavailable=(reason:string)=>result('unavailable',[],0,[],false,[reason])
     if(signal.aborted)return unavailable('cancelled-or-deadline')
     if(plan.status==='unsupported')return unavailable('unsupported-geography')
-    if(!this.endpoint)return unavailable('provider-not-qualified')
-    const fallback=this.fallback&&coversPoiPlan(this.fallback,plan)?this.fallback:undefined
-    const key=createHash('sha256').update(JSON.stringify([this.endpoint,fallback,this.maxDataAgeHours,plan.request])).digest('hex')
+    if(!this.providers.length)return unavailable('provider-not-qualified')
+    const eligible=eligiblePoiProviders(this.providers,plan)
+    if(!eligible.length)return unavailable('provider-coverage-unavailable')
+    const key=createHash('sha256').update(JSON.stringify([eligible,this.maxDataAgeHours,plan.request])).digest('hex')
     const cached=()=>{
       const entry=this.cache.get(key)
       if(!entry)return undefined
@@ -89,24 +88,33 @@ export class PoiSearchService {
         const candidates=new Map<string,PoiFacility>(),gaps:string[]=[],diagnostics=new Set<string>()
         const inRadius=createPoiRadiusFilter(plan.request.shape,SEARCH_RADIUS_METERS[plan.request.radiusId])
         let attempts=0,completed=0,truncated=plan.omittedPartitions>0,received=0,timestamp:string|undefined,allTimestamps=true,unavailableOnly=true
-        let active:'primary'|'fallback'=fallback&&this.now()<this.primaryRetryAfter?'fallback':'primary'
-        if(active==='fallback')diagnostics.add('provider-failover')
+        const available=(p:RegisteredPoiProvider)=>this.now()>=(this.retryAfter.get(p.id)??0)
+        // Preserve the configured priority among eligible endpoints; a cooldown
+        // is advisory if no other qualified endpoint exists.
+        let active=eligible.find(available)??eligible[0]
+        if(active!==eligible[0])diagnostics.add('provider-failover')
+        const attemptedProviders=new Set<string>()
         const useFallback=()=>{
-          if(active!=='primary'||!fallback||signal.aborted)return false
-          active='fallback';this.primaryRetryAfter=this.now()+60000;diagnostics.add('provider-failover')
+          if(signal.aborted)return false
+          const next=eligible.find(p=>p!==active&&!attemptedProviders.has(p.id)&&available(p))
+          if(!next)return false
+          this.retryAfter.set(active.id,this.now()+60000)
+          active=next;diagnostics.add('provider-failover')
           return true
         }
         if(plan.omittedPartitions){gaps.push('partitions-omitted:'+plan.omittedPartitions);diagnostics.add('partition-limit')}
         for(let index=0;index<plan.queries.length;index++){
           const gap='partition-'+(index+1)
           let payload:Payload|undefined
+          attemptedProviders.clear()
           for(let retry=0;retry<2;retry++){
             if(signal.aborted){diagnostics.add('cancelled-or-deadline');break}
             if(attempts>=POI_SEARCH_LIMITS.maxAttempts){diagnostics.add('attempt-limit');break}
             if(!this.budget.take()){diagnostics.add('shared-rate-limit');break}
             attempts++;unavailableOnly=false
-            const provider=active
-            const endpoint=provider==='fallback'?fallback!.endpoint:this.endpoint!
+            const provider=active.id
+            const endpoint=active.endpoint
+            attemptedProviders.add(provider)
             const started=performance.now()
             const attemptDeadline=AbortSignal.timeout(this.attemptMs)
             const attemptSignal=AbortSignal.any([signal,attemptDeadline])

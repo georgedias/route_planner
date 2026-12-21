@@ -17,10 +17,17 @@ export function poiRadiusMeters(id:RadiusId):number {
   if(!isPoiRadiusId(id))throw Error('Unknown POI radius')
   return POI_RADIUS_METERS[id]
 }
-export function poiRadiusLabel(id:RadiusId,unit:DistanceUnit):string {
+function radiusMetersLabel(meters:number,unit:DistanceUnit):string {
   if(unit!=='mi'&&unit!=='km')throw Error('Invalid distance unit')
-  const distance=(poiRadiusMeters(id)/(unit==='mi'?1609.344:1000)).toFixed(2)
-  return distance+' '+unit+(id==='legacy-1000m'?' (Traditional legacy default)':'')
+  return (meters/(unit==='mi'?1609.344:1000)).toFixed(2)+' '+unit
+}
+export function poiRadiusLabel(id:RadiusId,unit:DistanceUnit):string {
+  return radiusMetersLabel(poiRadiusMeters(id),unit)+(id==='legacy-1000m'?' (Traditional legacy default)':'')
+}
+/** Legacy API accepts these exact physical distances in meters. Unit changes
+ * affect only their labels, never the selected value or request identity. */
+export function poiTraditionalRadiusOptions(unit:DistanceUnit) {
+  return [500,1000,2000,5000].map(meters=>({meters,label:radiusMetersLabel(meters,unit)}))
 }
 export function poiStandardRadiusOptions(unit:DistanceUnit) {
   return POI_STANDARD_RADIUS_IDS.map(id=>({id,meters:poiRadiusMeters(id),label:poiRadiusLabel(id,unit)}))
@@ -44,7 +51,23 @@ export function defaultPoiPreferences():PoiPreferencesV1 {
   return validatePoiPreferences({schemaVersion:1,preset:'traditional',entityIds:poiPreset('traditional').entityIds,radiusId:'legacy-1000m',showLabels:false})
 }
 export function restorePoiPreferences(value:unknown):PoiPreferencesV1 {
-  try{return validatePoiPreferences(value)}catch{return defaultPoiPreferences()}
+  try{return validatePoiPreferences(value)}catch{
+    // An additive catalog revision expands named presets, not custom selections.
+    // Accept only an exact previous preset membership and fully validate all
+    // remaining fields before retaining the user's physical radius and labels.
+    if(value&&typeof value==='object'&&!Array.isArray(value)){
+      const p=value as Record<string,unknown>
+      if(isPoiPresetId(p.preset)&&p.preset!=='custom'){
+        try{
+          const oldIds=canonicalPoiEntityIds(poiPreset(p.preset).entityIds.filter(id=>!['variety-store','general-store','grocery-store'].includes(id)))
+          if(sameIds(canonicalPoiEntityIds(p.entityIds),oldIds)){
+            return validatePoiPreferences({...p,entityIds:poiPreset(p.preset).entityIds})
+          }
+        }catch{/* invalid old preference: use defaults */}
+      }
+    }
+    return defaultPoiPreferences()
+  }
 }
 export function withPoiPreset(settings:PoiPreferencesV1,preset:PresetId):PoiPreferencesV1 {
   const p=validatePoiPreferences(settings)

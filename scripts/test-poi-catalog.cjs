@@ -1,5 +1,5 @@
 /**
- * Catalog/settings qualification: exact v1.2 default candidate scope, curated
+ * Catalog/settings qualification: expanded enhanced default candidate scope, curated
  * mappings, canonical radii, immutable selection and actual Pinia persistence.
  * No provider calls or active-route mutations.
  */
@@ -25,14 +25,14 @@ function storage(initial,callback){
   finally{if(original)Object.defineProperty(globalThis,'localStorage',original);else delete globalThis.localStorage}
 }
 const expectedGroups={
-  'food-hydration':['restaurant','cafe','fast-food','convenience','supermarket','drinking-water','bakery'],
+  'food-hydration':['restaurant','cafe','fast-food','convenience','supermarket','variety-store','general-store','grocery-store','drinking-water','bakery'],
   'medical-emergency':['hospital','clinic','urgent-care','pharmacy','police','fire-station'],
   'accommodation-rest':['campground','hotel-motel','hostel','shelter','picnic-area','public-restroom'],
   'cycling-services':['bicycle-shop','bicycle-repair-station','bicycle-rental','bicycle-parking'],
   'public-transportation':['bus-stop','bus-station','train-station','ferry-terminal','transit-station'],
   'general-services':['fuel','atm','public-park','visitor-center','public-charging']
 }
-const traditional=['convenience','supermarket','fuel','drinking-water']
+const traditional=['convenience','supermarket','fuel','drinking-water','variety-store','general-store','grocery-store']
 const expectedPresets={
   traditional,
   endurance:[...traditional,'restaurant','cafe','fast-food','bakery','public-restroom','bicycle-shop','bicycle-repair-station','shelter','pharmacy'],
@@ -43,22 +43,22 @@ const expectedPresets={
   custom:[]
 }
 const expectedTags={
-  restaurant:'amenity=restaurant',cafe:'amenity=cafe','fast-food':'amenity=fast_food',convenience:'shop=convenience',supermarket:'shop=supermarket','drinking-water':'amenity=drinking_water',bakery:'shop=bakery',
+  restaurant:'amenity=restaurant',cafe:'amenity=cafe','fast-food':'amenity=fast_food',convenience:'shop=convenience',supermarket:'shop=supermarket','variety-store':'shop=variety_store','general-store':'shop=general','grocery-store':'shop=grocery','drinking-water':'amenity=drinking_water',bakery:'shop=bakery',
   hospital:'amenity=hospital|healthcare=hospital',clinic:'amenity=clinic|healthcare=clinic','urgent-care':'healthcare=urgent_care|amenity=clinic&urgent_care=yes',pharmacy:'amenity=pharmacy',police:'amenity=police','fire-station':'amenity=fire_station',
   campground:'tourism=camp_site','hotel-motel':'tourism=hotel|tourism=motel',hostel:'tourism=hostel',shelter:'amenity=shelter','picnic-area':'tourism=picnic_site','public-restroom':'amenity=toilets',
   'bicycle-shop':'shop=bicycle','bicycle-repair-station':'amenity=bicycle_repair_station','bicycle-rental':'amenity=bicycle_rental','bicycle-parking':'amenity=bicycle_parking',
   'bus-stop':'highway=bus_stop|public_transport=platform&bus=yes','bus-station':'amenity=bus_station|public_transport=station&bus=yes','train-station':'railway=station|public_transport=station&train=yes','ferry-terminal':'amenity=ferry_terminal','transit-station':'public_transport=station|railway=halt|railway=tram_stop',
   fuel:'amenity=fuel',atm:'amenity=atm','public-park':'leisure=park','visitor-center':'tourism=information&information=office','public-charging':'amenity=charging_station'
 }
-test('POIC-001 exactly 33 unique stable entities and six category memberships with labels/icons',()=>{
+test('POIC-001 exactly 36 unique stable entities and six category memberships with labels/icons',()=>{
   assert.equal(p.POI_CATALOG_VERSION,1)
   assert.deepEqual(p.POI_CATEGORIES.map(c=>c.id),Object.keys(expectedGroups))
-  assert.equal(p.POI_ENTITIES.length,33);assert.equal(new Set(p.POI_ENTITY_IDS).size,33)
+  assert.equal(p.POI_ENTITIES.length,36);assert.equal(new Set(p.POI_ENTITY_IDS).size,36)
   for(const [category,entities] of Object.entries(expectedGroups))assert.deepEqual(p.poiCategoryEntities(category),entities)
   for(const e of p.POI_ENTITIES){assert(e.label.trim());assert(e.iconKey.trim());assert(p.isPoiEntityId(e.id));assert(Object.isFrozen(e))}
   assert(Object.isFrozen(p.POI_CATEGORIES));assert(Object.isFrozen(p.POI_CATEGORIES[0]));assert(Object.isFrozen(p.POI_ENTITIES))
 })
-test('POIC-002 all seven presets exactly match accepted spike membership, never duplicate IDs',()=>{
+test('POIC-002 all seven presets exactly match expanded catalog membership, never duplicate IDs',()=>{
   assert.deepEqual(p.POI_PRESETS.map(x=>x.id),Object.keys(expectedPresets))
   for(const [id,expected] of Object.entries(expectedPresets)){const preset=p.poiPreset(id);assert.deepEqual(preset.entityIds,expected);assert.equal(new Set(preset.entityIds).size,expected.length);assert(Object.isFrozen(preset));assert(Object.isFrozen(preset.entityIds))}
 })
@@ -75,11 +75,11 @@ test('POIC-003 backend mapping covers each entity without exposing predicates in
   }
   assert(p.POI_ENTITIES.every(e=>!Object.hasOwn(e,'alternatives')))
 })
-test('POIC-004 legacy default exact four normalized OSM predicates and 1000 meter radius',()=>{
+test('POIC-004 expanded enhanced default seven OSM predicates and legacy 1000 meter radius',()=>{
   const d=defaults();assert.equal(d.preset,'traditional');assert.deepEqual(d.entityIds,ids(traditional))
   assert.equal(d.radiusId,'legacy-1000m');assert.equal(p.poiRadiusMeters(d.radiusId),1000)
-  assert.deepEqual(d.entityIds.map(id=>expectedTags[id]).sort(),['amenity=drinking_water','amenity=fuel','shop=convenience','shop=supermarket'])
-  // Existing UI and legacy server remain unchanged at this increment.
+  assert.deepEqual(d.entityIds.map(id=>expectedTags[id]).sort(),['amenity=drinking_water','amenity=fuel','shop=convenience','shop=general','shop=grocery','shop=supermarket','shop=variety_store'])
+  // Legacy UI and legacy server remain unchanged at this increment.
   const app=fs.readFileSync(path.join(__dirname,'../apps/web/src/App.vue'),'utf8')
   const server=fs.readFileSync(path.join(__dirname,'../apps/api/src/rest-stop-discovery/rest-stop-discovery.service.ts'),'utf8')
   assert.match(app,/poiRadiusMeters = ref\(1000\)/);assert.match(app,/\['convenience', 'fuel', 'water'\]/)
@@ -99,7 +99,7 @@ test('POIC-006 unknown IDs and arbitrary query predicates rejected at catalog an
     assert(!p.isPoiEntityId(id));assert.throws(()=>p.canonicalPoiEntityIds([id]));assert.throws(()=>osm.osmPoiMapping(id))
   }
   assert.throws(()=>p.canonicalPoiEntityIds(new Array(2)))
-  assert.throws(()=>p.canonicalPoiEntityIds(Array(34).fill('fuel')))
+  assert.throws(()=>p.canonicalPoiEntityIds(Array(37).fill('fuel')))
   assert.throws(()=>p.poiCategoryEntities('invalid'))
   assert.throws(()=>p.poiPreset('invalid'))
 })
@@ -138,7 +138,7 @@ test('POIC-010 selections and presetable changes immutable, radius and labels re
 })
 test('POIC-011 custom clear and Select All, no search authorization on empty selection',()=>{
   let s=p.withPoiPreset(defaults(),'custom');assert.equal(s.preset,'custom');assert.equal(s.entityIds.length,0);assert.equal(p.poiSearchSelection(s),null)
-  s=p.withAllPoiEntities(s);assert.equal(s.preset,'custom');assert.equal(s.entityIds.length,33)
+  s=p.withAllPoiEntities(s);assert.equal(s.preset,'custom');assert.equal(s.entityIds.length,36)
   assert.deepEqual(p.withPoiPreset(s,'custom'),s)
   s=p.withPoiSelection(s,[]);assert.equal(p.poiSearchSelection(s),null)
   assert.deepEqual(p.withPoiPreset(s,'traditional').entityIds,ids(traditional))
@@ -151,7 +151,7 @@ test('POIC-012 search selection ignores label visibility and units, changes on c
   assert.notDeepEqual(p.poiSearchSelection(p.withPoiEntity(s,'atm',true)),initial)
   assert.throws(()=>p.withPoiRadius(s,'legacy-1000m'));assert.equal(defaults().radiusId,'legacy-1000m')
 })
-test('POIC-013 old settings load with exact legacy discovery defaults without losing other preferences',()=>storage(old,({newStore,writes})=>{
+test('POIC-013 old settings load with expanded enhanced discovery defaults without losing other preferences',()=>storage(old,({newStore,writes})=>{
   const s=newStore();for(const [k,v] of Object.entries(old))assert.equal(s[k],v)
   assert.deepEqual(s.poiPreferences,defaults());assert.equal(writes(),0)
 }))
@@ -165,7 +165,7 @@ test('POIC-014 actual settings round trip persists preset, selection, radius, la
 test('POIC-015 individual/category/all/clear and restore defaults store commands persist only validated state',()=>storage(old,({newStore,read})=>{
   const s=newStore();s.setPoiRadius('mi-025');s.selectPoiCategory('medical-emergency',true);s.selectPoiEntity('hospital',false)
   assert(s.poiPreferences.entityIds.includes('pharmacy'));assert(!s.poiPreferences.entityIds.includes('hospital'))
-  s.selectAllPoiEntities();assert.equal(s.poiPreferences.entityIds.length,33);s.clearPoiSelection()
+  s.selectAllPoiEntities();assert.equal(s.poiPreferences.entityIds.length,36);s.clearPoiSelection()
   assert.equal(p.poiSearchSelection(s.poiPreferences),null);assert.deepEqual(read().poiPreferences.entityIds,[])
   const before=copy(s.poiPreferences);assert.throws(()=>s.setPoiPreferences({...before,schemaVersion:42}))
   assert.deepEqual(s.poiPreferences,before);assert.deepEqual(read().poiPreferences,before)
@@ -181,4 +181,38 @@ test('POIC-017 storage access errors do not block preference editing or rollback
   Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem(){throw Error('denied')},setItem(){throw Error('quota')}}})
   try{setActivePinia(createPinia());const s=useAppSettingsStore();assert.deepEqual(s.poiPreferences,defaults());s.setPoiRadius('mi-050');assert.equal(s.poiPreferences.radiusId,'mi-050')}
   finally{if(prior)Object.defineProperty(globalThis,'localStorage',prior);else delete globalThis.localStorage}
+})
+
+test('POIC-018 exact old named presets migrate while keeping radius and labels',()=>{
+ const added=['variety-store','general-store','grocery-store']
+ for(const preset of ['traditional','endurance','bikepacking','all-entities']){
+   const old={schemaVersion:1,preset,entityIds:p.poiPreset(preset).entityIds.filter(id=>!added.includes(id)),radiusId:'mi-500',showLabels:true}
+   const migrated=p.restorePoiPreferences(old)
+   assert.equal(migrated.preset,preset);assert.equal(migrated.radiusId,'mi-500');assert.equal(migrated.showLabels,true)
+   assert.deepEqual(migrated.entityIds,ids(p.poiPreset(preset).entityIds));assert.equal(old.entityIds.some(id=>added.includes(id)),false)
+ }
+})
+test('POIC-019 custom selection remains exact and invalid old presets do not silently upgrade',()=>{
+ const custom={schemaVersion:1,preset:'custom',entityIds:['fuel','convenience'],radiusId:'mi-200',showLabels:true}
+ assert.deepEqual(p.restorePoiPreferences(custom),p.validatePoiPreferences(custom))
+ const old={...custom,preset:'traditional',entityIds:['fuel','convenience','supermarket','drinking-water']}
+ for(const invalid of [{...old,showLabels:'true'},{...old,extra:true},{...old,entityIds:['fuel']},{...old,schemaVersion:9}]){
+   assert.deepEqual(p.restorePoiPreferences(invalid),defaults())
+ }
+ storage({...old,poiPreferences:{...custom,preset:'traditional',entityIds:['fuel','convenience','supermarket','drinking-water']}},({newStore})=>{
+   const s=newStore();assert.equal(s.poiPreferences.radiusId,'mi-200');assert.equal(s.poiPreferences.showLabels,true);assert.equal(s.poiPreferences.entityIds.length,7)
+ })
+})
+
+test('POIC-020 Traditional radius options follow display units without changing legacy API meters',()=>{
+ const km=p.poiTraditionalRadiusOptions('km'),mi=p.poiTraditionalRadiusOptions('mi')
+ assert.deepEqual(km.map(x=>x.meters),[500,1000,2000,5000])
+ assert.deepEqual(mi.map(x=>x.meters),km.map(x=>x.meters))
+ assert.deepEqual(km.map(x=>x.label),['0.50 km','1.00 km','2.00 km','5.00 km'])
+ assert.deepEqual(mi.map(x=>x.label),['0.31 mi','0.62 mi','1.24 mi','3.11 mi'])
+ assert.throws(()=>p.poiTraditionalRadiusOptions('m'))
+ const source=fs.readFileSync(path.join(__dirname,'../apps/web/src/App.vue'),'utf8')
+ assert.match(source,/<select v-model\.number="poiRadiusMeters">\s*<option v-for="radius in poiTraditionalRadiusOptions\(unitLabel\)" :key="radius\.meters" :value="radius\.meters">/)
+ assert.match(source,/radiusMeters: poiRadiusMeters\.value/)
+ assert.match(source,/const poiRadiusMeters = ref\(1000\)/)
 })

@@ -16,6 +16,16 @@ export function validateModificationDraft(route: RoutePlan, draft: ModificationD
   return null
 }
 
+/** A discovery destination is only a candidate coordinate. It is not a checkpoint
+ * or a verified riding detour. Enhanced occurrences are traversal distances. */
+export interface ModificationPlace {
+  id: string
+  name: string | null
+  longitude: number
+  latitude: number
+  poi?: { types: string; occurrenceDistancesKm: readonly number[]; warnings: readonly string[] }
+}
+
 export interface MapModificationSelection { placeId: string; mode: ModificationMode }
 export function initializeModificationDraft(places: readonly { id: string }[], selection?: MapModificationSelection | null) {
   const selected = selection && places.some(place => place.id === selection.placeId) ? selection : null

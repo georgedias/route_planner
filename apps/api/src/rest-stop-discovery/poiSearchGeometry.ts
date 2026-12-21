@@ -50,7 +50,7 @@ function coordinate(value:unknown):PoiSearchCoordinate{
 export function validatePoiSearch(value:unknown):PoiSearchRequestV1{
   const p=record(value,['contractVersion','catalogVersion','entityIds','radiusId','shape'])
   if(p.contractVersion!==1||p.catalogVersion!==1)throw Error('Unsupported discovery version')
-  if(!Array.isArray(p.entityIds)||!p.entityIds.length||p.entityIds.length>33)throw Error('Invalid POI selection')
+  if(!Array.isArray(p.entityIds)||!p.entityIds.length||p.entityIds.length>Object.keys(OSM_POI_MAPPINGS).length)throw Error('Invalid POI selection')
   const ids:EntityId[]=[]
   for(const id of p.entityIds){
     if(typeof id!=='string'||!Object.hasOwn(OSM_POI_MAPPINGS,id))throw Error('Unsupported POI entity')

@@ -15,7 +15,7 @@ export type TerrainConfig = Readonly<{ enabled: false } | {
   uphillMaxKmh?: number; flatMaxKmh?: number; downhillMaxKmh?: number
 }>
 export type CategoryId = 'food-hydration' | 'medical-emergency' | 'accommodation-rest' | 'cycling-services' | 'public-transportation' | 'general-services'
-export type EntityId = 'restaurant' | 'cafe' | 'fast-food' | 'convenience' | 'supermarket' | 'drinking-water' | 'bakery'
+export type EntityId = 'restaurant' | 'cafe' | 'fast-food' | 'convenience' | 'supermarket' | 'drinking-water' | 'bakery' | 'variety-store' | 'general-store' | 'grocery-store'
   | 'hospital' | 'clinic' | 'urgent-care' | 'pharmacy' | 'police' | 'fire-station'
   | 'campground' | 'hotel-motel' | 'hostel' | 'shelter' | 'picnic-area' | 'public-restroom'
   | 'bicycle-shop' | 'bicycle-repair-station' | 'bicycle-rental' | 'bicycle-parking'

@@ -74,8 +74,9 @@ onBeforeUnmount(()=>clear())
 const entityLabel=(id:string)=>POI_ENTITIES.find(e=>e.id===id)?.label??id
 const diagnosticLabels:Record<string,string>={
   'provider-not-qualified':'Enhanced POI provider is not configured on the ERP API. Configure an approved Overpass endpoint and restart the API to enable this search. Traditional Rest Stops remains available.',
+  'provider-coverage-unavailable':'No approved discovery provider covers the entire selected area and search radius. Try a smaller area or use Traditional Rest Stops.',
   'unsupported-geography':'This geographic scope is not supported by the configured query model.',
-  'partition-limit':'Search covers only part of the requested geometry. Try a shorter interval or fewer checkpoints.',
+  'partition-limit':'Try a shorter route interval or fewer checkpoints to search the remaining areas.',
   'attempt-limit':'The search attempt limit was reached.',
   'shared-rate-limit':'Discovery is busy or rate limited. Wait and retry.',
   'provider-rate-limit':'The provider requested a cooldown. Wait before retrying.',
@@ -91,7 +92,7 @@ const diagnosticLabels:Record<string,string>={
   'provider-database-unavailable':'The provider database is temporarily unavailable.',
   'provider-data-stale':'A provider returned OSM data older than the configured freshness limit.',
   'provider-timestamp-unverified':'A provider returned no verifiable OSM data timestamp.',
-  'provider-failover':'An approved alternate provider was selected.',
+  'provider-failover':'An alternate search provider was used.',
   'provider-html-response':'The provider returned an HTML page instead of discovery JSON.',
   'provider-invalid-json':'The provider returned malformed JSON.',
   'provider-invalid-schema':'The provider JSON did not contain the expected elements array.',
@@ -106,11 +107,19 @@ const diagnosticLabels:Record<string,string>={
 const resultTitle=computed(()=>{
   const r=result.value;if(!r)return ''
   switch(r.response.status){
-    case 'complete':return r.places.length?'Search complete — '+r.places.length+' places found':'Search complete — no mapped places found'
-    case 'partial':return 'Partial results — '+r.places.length+' places found'
-    case 'unavailable':return 'Discovery unavailable'
+    case 'complete':return r.places.length?'Search complete — '+r.places.length+(r.places.length===1?' place found':' places found'):'Search complete — no mapped places returned'
+    case 'partial':return 'Partial results — '+r.places.length+(r.places.length===1?' place found':' places found')
+    case 'unavailable':return r.response.diagnostics.includes('unsupported-geography')?'Discovery coverage could not be established':'Discovery unavailable'
     case 'failed':return 'Search failed'
   }
+})
+const resultTone=computed(()=>result.value?.response.status==='complete'&&result.value.places.length?'success':'warning')
+const coverageText=computed(()=>{
+  const c=result.value?.response.coverage
+  if(!c||c.plannedPartitions===0)return ''
+  return c.completedPartitions+' of '+c.plannedPartitions+(mode.value==='checkpoints'
+    ?(c.plannedPartitions===1?' search area completed':' search areas completed')
+    :(c.plannedPartitions===1?' route section searched':' route sections searched'))
 })
 </script>
 
@@ -161,9 +170,12 @@ const resultTitle=computed(()=>{
     <p v-if="notice" class="support" role="status">{{notice}}</p>
     <div v-if="error" class="feedback warning" role="alert">{{error}}</div>
     <div v-if="result" class="result-block" aria-live="polite">
-      <div class="feedback" :class="{warning:result.response.status!=='complete'}">
-        <strong>{{resultTitle}}</strong>
-        <small v-if="!result.response.diagnostics.includes('provider-not-qualified')">{{result.response.coverage.completedPartitions}} / {{result.response.coverage.plannedPartitions}} search partitions completed<span v-if="result.response.coverage.truncated"> · Truncated</span><span v-if="result.response.fromCache"> · Cached</span></small>
+      <div class="feedback" :class="resultTone">
+        <strong class="feedback-title"><span aria-hidden="true" class="feedback-symbol">{{resultTone==='success'?'✓':'!'}}</span>{{resultTitle}}</strong>
+        <small v-if="coverageText&&!result.response.diagnostics.includes('provider-not-qualified')">{{coverageText}}<span v-if="result.response.fromCache"> · Cached</span></small>
+        <small v-if="result.response.status==='complete'&&!result.places.length">No matching mapped facilities were returned. This does not necessarily mean there are no facilities in the selected area.</small>
+        <small v-if="result.response.status==='partial'">Additional facilities may exist in the areas or results not returned. Try a shorter route interval or fewer checkpoints.</small>
+        <small v-if="result.response.coverage.truncated&&result.response.status!=='partial'">The search did not cover all requested areas or results.</small>
         <small v-if="result.response.coverage.completedPartitions>0||result.places.length">Retrieved {{new Date(result.response.fetchedAtMs).toLocaleString()}}</small>
         <small v-if="result.response.osmTimestamp">OSM data: {{new Date(result.response.osmTimestamp).toLocaleString()}}</small>
         <small v-for="d in result.response.diagnostics" :key="d">{{diagnosticLabels[d]??'Discovery returned an additional diagnostic.'}}</small>
@@ -223,7 +235,12 @@ const resultTitle=computed(()=>{
 .search-actions .primary-btn{flex:1}
 .feedback{display:grid;gap:5px;border:1px solid var(--border,#34475a);padding:10px;border-radius:7px;font-size:.8rem;overflow-wrap:anywhere}
 .feedback small,.place small{line-height:1.4;color:var(--muted,#9aa8b7);font-size:.76rem}
+.feedback.success{border-color:#42765b}
+.feedback.success .feedback-title{color:var(--success,#70b98b)}
 .feedback.warning{border-color:#b88542}
+.feedback.warning .feedback-title{color:var(--warning,#c58e49)}
+.feedback-title{display:flex;align-items:center;gap:7px;line-height:1.4}
+.feedback-symbol{display:inline-grid;place-items:center;border:1px solid currentColor;border-radius:50%;width:17px;height:17px;flex:none;font-size:12px}
 .result-block{display:grid;gap:8px}
 .places{display:grid;gap:7px;max-height:350px;overflow:auto}
 .place{display:grid;gap:4px;padding:9px;border:1px solid var(--border,#34475a);border-radius:7px;font-size:.85rem;overflow-wrap:anywhere}

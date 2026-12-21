@@ -9,13 +9,14 @@ const ts=apiRequire('typescript')
 const {Module,ValidationPipe}=apiRequire('@nestjs/common')
 const {NestFactory}=apiRequire('@nestjs/core')
 const oldLoader=require.extensions['.ts']
-let PoiSearchService,configuredPoiEndpoint,configuredFallback,OverpassBudget,sharedOverpassBudget,PoiSearchController,RestStopDiscoveryService,RestStopDiscoveryController,createApiRateLimiter
+let PoiSearchService,configuredPoiEndpoint,configuredFallback,configuredProviderRegistry,eligiblePoiProviders,compilePoiQueries,OverpassBudget,sharedOverpassBudget,PoiSearchController,RestStopDiscoveryService,RestStopDiscoveryController,createApiRateLimiter
 try {
  require.extensions['.ts']=(mod,file)=>mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,experimentalDecorators:true,emitDecoratorMetadata:true}}).outputText,file)
  const load=x=>apiRequire('./src/rest-stop-discovery/'+x+'.ts')
  ;({PoiSearchService,configuredPoiEndpoint}=load('poi-search.service'))
  ;({OverpassBudget,sharedOverpassBudget}=load('overpass-budget'))
- ;({configuredFallback}=load('poiProviderCoverage'))
+ ;({configuredFallback,configuredProviderRegistry,eligiblePoiProviders}=load('poiProviderCoverage'))
+ ;({compilePoiQueries}=load('poiOsmQuery'))
  ;({PoiSearchController}=load('poi-search.controller'))
  ;({RestStopDiscoveryService}=load('rest-stop-discovery.service'))
  ;({RestStopDiscoveryController}=load('rest-stop-discovery.controller'))
@@ -291,4 +292,81 @@ test('POIP-036 cached data expires when freshness threshold passes even before c
  const {service,calls}=setup(()=>payload(),{maxDataAgeHours:1,now:()=>now})
  assert.equal((await service.search(req())).status,'complete');now+=2000
  const r=await service.search(req());assert.equal(r.status,'failed');assert.equal(r.fromCache,false);assert.equal(calls.length,2)
+})
+
+const registry=[
+ {id:'central',endpoint:'https://central.invalid/api',coverage:[-103,36,-94,41]},
+ {id:'southeast',endpoint:'https://southeast.invalid/api',coverage:[-89,33,-84,37]},
+ {id:'world',endpoint:'https://world.invalid/api',coverage:'global'},
+]
+const coldwater=[[-86.64,34.95],[-86.63,35.06]]
+test('POIP-037 registry priority, immutable coverage and legacy configuration compatibility',()=>{
+ const env={ERP_POI_OVERPASS_URL:'https://legacy.invalid/api',ERP_POI_OVERPASS_COVERAGE:'global',ERP_POI_OVERPASS_FALLBACK_URL:alternate.endpoint,ERP_POI_OVERPASS_FALLBACK_COVERAGE:'bbox',ERP_POI_OVERPASS_FALLBACK_BBOX:'-103,36,-94,41'}
+ assert.deepEqual(configuredProviderRegistry(env).map(p=>p.id),['primary','fallback'])
+ const parsed=configuredProviderRegistry({...env,ERP_POI_OVERPASS_PROVIDERS:JSON.stringify(registry)})
+ assert.deepEqual(parsed,registry);assert(Object.isFrozen(parsed));assert(Object.isFrozen(parsed[0]));assert(Object.isFrozen(parsed[0].coverage))
+ assert.deepEqual(configuredProviderRegistry({...env,ERP_POI_OVERPASS_PROVIDERS:'[]'}),[])
+ assert.deepEqual(configuredProviderRegistry({}),[])
+})
+test('POIP-038 invalid or ambiguous provider configuration is rejected without legacy fallback',()=>{
+ const invalid=['{','null','{}',JSON.stringify(Array(9).fill(registry[0])),JSON.stringify([registry[0],registry[0]]),JSON.stringify([registry[0],{...registry[0],id:'different'}])]
+ for(const patch of [{id:'bad id'},{endpoint:'http://insecure.invalid'},{endpoint:'https://a:b@x.invalid'},{endpoint:'https://x.invalid/?key=secret'},{coverage:'north-america'},{coverage:[-103,36,-94,'41']},{coverage:[-103,36,-94,90]},{coverage:[-94,36,-103,41]},{priority:1}])invalid.push(JSON.stringify([{...registry[0],...patch}]))
+ for(const raw of invalid)assert.throws(()=>configuredProviderRegistry({ERP_POI_OVERPASS_PROVIDERS:raw,ERP_POI_OVERPASS_URL:'https://legacy.invalid',ERP_POI_OVERPASS_COVERAGE:'global'}))
+})
+test('POIP-039 central, southeast and worldwide selection follows buffered geometry, not user location',()=>{
+ const parsed=configuredProviderRegistry({ERP_POI_OVERPASS_PROVIDERS:JSON.stringify(registry)})
+ const ids=r=>eligiblePoiProviders(parsed,compilePoiQueries(r)).map(p=>p.id)
+ assert.deepEqual(ids(req(kansas)),['central','world'])
+ assert.deepEqual(ids(req(coldwater)),['southeast','world'])
+ assert.deepEqual(ids(req([[2.35,48.85]])),['world'])
+ assert.deepEqual(ids(req([kansas[0],coldwater[0]])),['world'])
+ assert.deepEqual(ids(req([[-102.999,38]])),['world'])
+ assert.deepEqual(ids(req(undefined,{shape:{kind:'corridor',coordinates:[[-102.98,38],[-102.98,39]]}})),['world'])
+ assert.deepEqual(ids(req([[179.99999,0]])),[])
+})
+function registrySetup(handler,providers=registry,opts={}){
+ const calls=[],traces=[]
+ const service=new PoiSearchService({providers,budget:new OverpassBudget(),retryDelayMs:0,trace:t=>traces.push(t),fetcher:async(url,init)=>{calls.push({url,init});return handler(calls.length)},...opts})
+ return {service,calls,traces}
+}
+test('POIP-040 selected regional endpoint used directly; geographic selection is not failover',async()=>{
+ const {service,calls,traces}=registrySetup(()=>payload())
+ for(const centers of [[kansas[0]],[coldwater[0]],[[2.35,48.85]]]){
+  const r=await service.search(req(centers));assert.equal(r.status,'complete');assert(!r.diagnostics.includes('provider-failover'))
+ }
+ assert.deepEqual(calls.map(c=>c.url),registry.map(p=>p.endpoint))
+ assert.deepEqual(traces.map(t=>t.provider),registry.map(p=>p.id))
+ assert(!JSON.stringify(traces).includes('.invalid'))
+})
+test('POIP-041 regional-only registry rejects uncovered or crossing scope without network requests',async()=>{
+ const {service,calls}=registrySetup(()=>payload(),registry.slice(0,2))
+ for(const centers of [[[2.35,48.85]], [kansas[0],coldwater[0]],[[-102.999,38]]]){
+  const r=await service.search(req(centers));assert.equal(r.status,'unavailable');assert.deepEqual(r.diagnostics,['provider-coverage-unavailable']);assert.equal(r.coverage.completedPartitions,0)
+ }
+ assert.equal(calls.length,0)
+ assert.equal((await service.search(req([kansas[0]]))).status,'complete');assert.equal(calls.length,1)
+})
+test('POIP-042 failover and cooldown apply by provider ID without affecting an unrelated region',async()=>{
+ let now=0
+ const {service,calls}=registrySetup(n=>n===1?databaseError():payload(),registry,{now:()=>now,budget:new OverpassBudget(()=>now)})
+ const r=await service.search(req([kansas[0]]));assert.equal(r.status,'complete');assert(r.diagnostics.includes('provider-failover'))
+ assert.equal((await service.search(req([kansas[1]]))).status,'complete')
+ assert.equal((await service.search(req([coldwater[0]]))).status,'complete')
+ now=60001
+ assert.equal((await service.search(req([[-96,38]]))).status,'complete')
+ assert.deepEqual(calls.map(c=>c.url),[registry[0].endpoint,registry[2].endpoint,registry[2].endpoint,registry[1].endpoint,registry[0].endpoint])
+})
+test('POIP-043 geographic auto-selection keeps global attempt and shared rate budgets',async()=>{
+ const {service,calls}=registrySetup(n=>n===1?databaseError():payload())
+ const r=await service.search(req(Array.from({length:5},()=>kansas[0])))
+ assert.equal(r.status,'partial');assert.equal(r.coverage.completedPartitions,3);assert.equal(calls.length,4)
+ assert.deepEqual(calls.map(c=>c.url),[registry[0].endpoint,...Array(3).fill(registry[2].endpoint)])
+})
+test('POIP-044 radius and selected scope determine eligibility; no client provider override',async()=>{
+ const parsed=configuredProviderRegistry({ERP_POI_OVERPASS_PROVIDERS:JSON.stringify(registry)})
+ const near=[[-102.98,38]]
+ assert.deepEqual(eligiblePoiProviders(parsed,compilePoiQueries(req(near))).map(p=>p.id),['central','world'])
+ assert.deepEqual(eligiblePoiProviders(parsed,compilePoiQueries(req(near,{radiusId:'mi-500'}))).map(p=>p.id),['world'])
+ const {service,calls}=registrySetup(()=>payload())
+ await assert.rejects(service.search({...req(kansas),provider:'southeast'}));assert.equal(calls.length,0)
 })

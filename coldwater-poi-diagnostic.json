@@ -1,0 +1,35 @@
+{
+  "version": 0.6,
+  "generator": "Overpass API 0.7.62.11 87bfad18",
+  "osm3s": {
+    "timestamp_osm_base": "2026-12-20T21:21:20Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "way",
+  "id": 1221243179,
+  "center": {
+    "lat": 35.0198338,
+    "lon": -86.7135615
+  },
+  "nodes": [
+    11323263402,
+    11323263403,
+    11323263404,
+    11323263405,
+    11323263402
+  ],
+  "tags": {
+    "brand": "Dollar General",
+    "brand:wikidata": "Q145168",
+    "building": "yes",
+    "name": "Dollar General",
+    "shop": "variety_store",
+    "website": "https://www.dollargeneral.com/store-directory/tn/taft/22729"
+  }
+}
+
+  ]
+}

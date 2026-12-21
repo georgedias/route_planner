@@ -20,7 +20,7 @@ test('POIQ-003 malformed request fields and unapproved versions rejected',()=>{
  for(const v of [null,[],request('points',[[0,0]],{contractVersion:2}),request('points',[[0,0]],{catalogVersion:2}),request('points',[[0,0]],{provider:'evil'}),request('points',[[0,0]],{query:'nwr;'}),request('points',[[0,0]],{distanceUnit:'mi'}),request('points',[[0,0]],{shape:{kind:'points',centers:[[0,0]],routeId:'private'}})])assert.throws(()=>g.validatePoiSearch(v))
 })
 test('POIQ-004 unknown and injected entities, radii and empty selection rejected',()=>{
- for(const extras of [{entityIds:[]},{entityIds:['__proto__']},{entityIds:['fuel"];out;']},{entityIds:Array(34).fill('fuel')},{radiusId:'constructor'},{radiusId:1609.344}])assert.throws(()=>compile(request('points',[[0,0]],extras)))
+ for(const extras of [{entityIds:[]},{entityIds:['__proto__']},{entityIds:['fuel"];out;']},{entityIds:Array(37).fill('fuel')},{radiusId:'constructor'},{radiusId:1609.344}])assert.throws(()=>compile(request('points',[[0,0]],extras)))
 })
 test('POIQ-005 malformed, excessive, zero-length and excessive-length scopes rejected',()=>{
  for(const [kind,coords] of [['line',[[0,0]]],['line',[[0,0],[0,0]]],['line',[[0,0],[100,0]]],['points',[[181,0]]],['points',[[0,91]]],['points',[[0,NaN]]],['points',[['0',0]]],['points',Array(20001).fill([0,0])],['points',Array(1)],['area',[[0,0]]]])assert.throws(()=>compile(request(kind,coords)))
@@ -82,4 +82,19 @@ test('POIQ-015 prepared radius filter agrees with exact original-scope projectio
   const p=g.validatePoiSearch(input),radius=g.SEARCH_RADIUS_METERS[p.radiusId],filter=g.createPoiRadiusFilter(p.shape,radius)
   for(let i=0;i<100;i++){const point=[(i%10)*.015-.02,Math.floor(i/10)*.015-.02];assert.equal(filter(point),g.poiProximity(point,p.shape).meters<=radius+.001)}
  }
+})
+
+test('POIQ-016 all 36 types compile, with explicit new shop predicates',()=>{
+ const p=compile(request('points',[[-86.7135615,35.0198338]],{entityIds:shared.POI_ENTITY_IDS}))
+ assert.equal(p.request.entityIds.length,36)
+ for(const tag of ['variety_store','general','grocery'])assert(p.queries[0].query.includes('nwr["shop"="'+tag+'"]'))
+ assert(Buffer.byteLength(p.queries[0].query)<=g.POI_SEARCH_LIMITS.maxQueryBytes)
+})
+test('POIQ-017 Coldwater diagnostic facility normalizes as a variety store only when selected',()=>{
+ const {normalizePoi}=loadTs('../apps/api/src/rest-stop-discovery/poiNormalization.ts')
+ const fixture={type:'way',id:1221243179,center:{lat:35.0198338,lon:-86.7135615},tags:{name:'Dollar General',brand:'Dollar General',shop:'variety_store'}}
+ assert.equal(normalizePoi(fixture,['fuel','convenience','supermarket','drinking-water']).facility,undefined)
+ const item=normalizePoi(fixture,shared.poiPreset('traditional').entityIds).facility
+ assert.equal(item.name,'Dollar General');assert.deepEqual(item.entityIds,['variety-store']);assert.equal(item.positionKind,'representative-center')
+ assert.deepEqual(item.position,[-86.7135615,35.0198338])
 })

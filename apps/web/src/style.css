@@ -294,6 +294,24 @@ select {
 .dot.finish {
   background: #38c987;
 }
+.checkpoint-list-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  padding: 9px 10px;
+  margin-bottom: 7px;
+  border: 1px solid #2b4057;
+  border-radius: 7px;
+  background: #1c2d40;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.checkpoint-list-toggle:hover { border-color: #42a7f5; }
+.checkpoint-list-toggle:focus-visible { outline: 2px solid #51b8ff; outline-offset: 2px; }
 .checkpoint-list {
   display: flex;
   flex-direction: column;

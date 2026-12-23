@@ -94,8 +94,8 @@ async function apply(){
   }finally{applying.value=false}
 }
 const canCalculate=computed(()=>!!draft.value&&!calculating.value&&(draft.value.mode==='direct'||!checking.value))
-const distance=(km:number,digits=2)=>props.formatDistance(km,digits)+' '+props.unit
-const occurrenceLabel=(o:InsertionOption,i:number)=>'Passage '+(i+1)+' · '+distance(o.occurrence.distanceKm,3)+' · '+distance(o.geometricDistanceKm)+' from POI'
+const distance=(km:number,digits=2)=>props.formatDistance(km,Math.min(2,digits))+' '+props.unit
+const occurrenceLabel=(o:InsertionOption,i:number)=>'Passage '+(i+1)+' · '+distance(o.occurrence.distanceKm,2)+' · '+distance(o.geometricDistanceKm)+' from POI'
 async function calculate(){
   if(!canCalculate.value||!draft.value)return
   invalidate()
@@ -146,7 +146,7 @@ function cancelPreview(){if(!applying.value)close()}
       </label>
       <div v-if="selected" class="modal-field-note full-field">
         <strong>{{ selected.mode==='direct'?'Add checkpoint directly on route':'Out and back — return to the same route position' }}</strong>
-        <div class="result-row"><span>{{ selected.mode==='direct'?'Checkpoint position':'Departure / return' }}</span><strong>{{ distance(selected.occurrence.distanceKm,3) }}</strong></div>
+        <div class="result-row"><span>{{ selected.mode==='direct'?'Checkpoint position':'Departure / return' }}</span><strong>{{ distance(selected.occurrence.distanceKm,2) }}</strong></div>
         <div class="result-row"><span>Geometric distance to POI</span><strong>{{ distance(selected.geometricDistanceKm) }}</strong></div>
         <span v-if="selected.mode==='direct'">Within 1 metre of the route; checkpoint snaps to the route. No cycling detour is needed.</span>
         <span v-else>Actual riding distance is determined by cycling routing, not geometric proximity.</span>
@@ -164,7 +164,7 @@ function cancelPreview(){if(!applying.value)close()}
       <div v-if="previewing" class="result-row"><strong>New POI checkpoint preview</strong><span class="preview-tag">{{ calculation.calculation?.providerKind==='test'?'TEST PREVIEW':calculation.calculation?'CYCLING PREVIEW':'ON-ROUTE PREVIEW' }}</span></div>
       <template v-if="previewing">
         <strong>{{ candidate.checkpoint.name }}</strong>
-        <span>{{ candidate.checkpoint.type==='aid_station'?'Aid station':candidate.checkpoint.type==='rest'?'Rest stop':'Split' }} · {{ candidate.checkpoint.restDurationMinutes }} min stop</span>
+        <span>{{ candidate.checkpoint.type==='aid_station'?'Aid station':candidate.checkpoint.type==='rest'?'Rest stop':'Split' }} · {{ Number(candidate.checkpoint.restDurationMinutes.toFixed(2)) }} min stop</span>
       </template>
       <strong>{{ calculation.calculation?.providerKind==='test'?'Test geometry — not navigable':calculation.calculation?'Cycling route calculation':'On-route checkpoint calculation' }}</strong>
       <dl>

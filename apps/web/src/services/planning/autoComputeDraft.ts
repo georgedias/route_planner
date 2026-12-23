@@ -54,8 +54,9 @@ export function stepPacingValue(value:string,step:0.5|1,direction:-1|1,positive:
 
 export const displaySpeed = (kmh:number, unit:'mi'|'km') => {
   const value=unit==='mi'?kmh/1.609344:kmh
-  return String(Number(value.toFixed(4))||value)
+  return String(Number(value.toFixed(2)))
 }
+const displayMinutes = (seconds:number) => String(Number((seconds/60).toFixed(2)))
 export type DraftBounds = {min:string;preferred:string;max:string}
 type EnabledTerrain = Extract<TerrainConfig,{enabled:true}>
 const defaultTerrain = DEFAULT_TERRAIN_CONFIG as EnabledTerrain
@@ -81,9 +82,9 @@ export function createAutoComputeDraft(route:RoutePlan, deviceZone=deviceStartZo
   const nightly=existing?.night??{mode:'automatic' as const,maxKmh:defaultNightKmh}
   return {
     strategy:existing?.strategy??'balanced' as Strategy,
-    speed:display(speed,v=>displaySpeed(v,route.distanceUnit)),rest:display(rest,v=>String(v/60)),
+    speed:display(speed,v=>displaySpeed(v,route.distanceUnit)),rest:display(rest,displayMinutes),
     originalSpeed:clone(speed),originalRest:clone(rest),
-    buffer:String((existing?.desiredBufferSec??0)/60),originalBuffer:existing?.desiredBufferSec??0,
+    buffer:displayMinutes(existing?.desiredBufferSec??0),originalBuffer:existing?.desiredBufferSec??0,
     zone:existing ? existing.startZoneId??'' : validPinnedZone(deviceZone)?deviceZone:'',fold:existing?.startFold??'' as ''|'earlier'|'later',
     nightMode:nightly.mode as NightConstraint['mode'],nightSpeed:displaySpeed(nightly.mode==='disabled'?defaultNightKmh:nightly.maxKmh,route.distanceUnit),
     originalNightSpeed:nightly.mode==='disabled'?defaultNightKmh:nightly.maxKmh,
@@ -135,7 +136,7 @@ export function removeStalePlanningReferences(d:AutoComputeDraft,snapshot:Planni
 
 export function draftPlanningConfig(d:AutoComputeDraft,route:RoutePlan):RoutePlanningConfigV1 {
   const speed=(s:string,original:number)=>s===displaySpeed(original,route.distanceUnit)?original:toKilometres(number(s,'speed'),route.distanceUnit)
-  const duration=(s:string,original:number)=>s===String(original/60)?original:minutesToSeconds(number(s,'duration'))
+  const duration=(s:string,original:number)=>s===displayMinutes(original)?original:minutesToSeconds(number(s,'duration'))
   const b=(v:DraftBounds,o:Bounds,f:(s:string,n:number)=>number):Bounds=>({min:f(v.min,o.min),preferred:f(v.preferred,o.preferred),max:f(v.max,o.max)})
   const config:RoutePlanningConfigV1={
     schemaVersion:1,strategy:d.strategy,desiredBufferSec:duration(d.buffer,d.originalBuffer),

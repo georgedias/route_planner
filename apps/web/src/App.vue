@@ -143,6 +143,13 @@
     try { await store.undoRouteModification() }
     catch (e) { store.error = e instanceof Error ? e.message : 'Unable to undo route modification.' }
   }
+  const checkpointListExpanded = ref(false)
+  const checkpointListPreferenceKey = 'endurance-route-planner:checkpoint-list-expanded'
+  try { checkpointListExpanded.value = localStorage.getItem(checkpointListPreferenceKey) === 'true' } catch { /* preference is optional */ }
+  function toggleCheckpointList() {
+    checkpointListExpanded.value = !checkpointListExpanded.value
+    try { localStorage.setItem(checkpointListPreferenceKey, String(checkpointListExpanded.value)) } catch { /* preference is optional */ }
+  }
   const elevationExpanded = ref(false)
   const elevationPreferenceKey = 'endurance-route-planner:elevation-expanded'
   try { elevationExpanded.value = localStorage.getItem(elevationPreferenceKey) === 'true' } catch { /* preference is optional */ }
@@ -381,7 +388,7 @@
   // Route distances and speeds stay canonical in km and km/h inside the store.
   const speedLabel = computed(() => (store.route.distanceUnit === 'mi' ? 'mph' : 'km/h'))
   // Convert canonical kilometre values only when presenting them in the UI.
-  const displayDistance = (km: number, digits = 1) => store.fromKm(km).toFixed(digits)
+  const displayDistance = (km: number, digits = 1) => store.fromKm(km).toFixed(Math.min(2, digits))
   const formatDuration = (mins: number) => {
     const totalMinutes = Math.round(Math.max(0, mins))
     return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`
@@ -673,7 +680,7 @@
     creationTypeEditable.value = allowTypeChange
     checkpointEditorError.value = ''
     creationPlace.value = place ?? null
-    creationDistance.value = km === undefined ? '' : Number(displayDistance(km, 4))
+    creationDistance.value = km === undefined ? '' : Number(displayDistance(km, 2))
     checkpointDraft.value = { id: '', type, name: place ? place.name || poiCategoryLabels[place.category] : defaultCheckpointName(type), distanceKm: km ?? 0, averageSpeedKmh: store.route.averageSpeedKmh, restDurationMinutes: type === 'split' ? 0 : 15 }
     editorOpen.value = true
     return true
@@ -1002,9 +1009,9 @@
   // Convert the route's average speed from kilometres per hour to the user's selected speed unit for display, and allow setting it in that unit while storing it in kilometres per hour.
   const overallSpeedDisplay = computed({
     get: () =>
-      store.route.speedMode === 'split'
-        ? store.speedFromKmh(store.elapsedAverageSpeedKmh)
-        : store.speedFromKmh(store.route.averageSpeedKmh),
+      Number(store.speedFromKmh(store.route.speedMode === 'split'
+        ? store.elapsedAverageSpeedKmh
+        : store.route.averageSpeedKmh).toFixed(2)),
     set: (v: number) => {
       if (Number.isFinite(v) && v > 0) store.route.averageSpeedKmh = store.speedToKmh(v)
     },
@@ -1046,7 +1053,19 @@
     },
   })
 
-  // Convert the draft checkpoint's rest duration from minutes to hours for display, and allow setting it in hours while storing it in minutes.
+  // Round the presentation only. Opening an editor does not change the stored duration.
+  const draftRestDisplay = computed({
+    get: () => {
+      const minutes = checkpointDraft.value?.restDurationMinutes ?? 0
+      return typeof minutes === 'number' ? Number(minutes.toFixed(2)) : minutes
+    },
+    set: (v: number) => {
+      if (checkpointDraft.value) checkpointDraft.value.restDurationMinutes = v
+    },
+  })
+  const displayStopMinutes = (minutes: number) => Number(minutes.toFixed(2))
+
+  // Human-readable checkpoint type.
   function typeLabel(type: CheckpointType) {
     return type === 'aid_station'
       ? 'Aid Station (A)'
@@ -1564,7 +1583,9 @@
     if (!draft) return
     if (creatingCheckpoint.value) {
       if (creationDistance.value === "" || !Number.isFinite(Number(creationDistance.value))) { checkpointEditorError.value = "Enter a checkpoint distance."; return }
-      draft.distanceKm = store.toKm(Number(creationDistance.value))
+      // A preselected map occurrence retains its exact distance unless the rider changes the displayed value.
+      if (Number(creationDistance.value) !== Number(displayDistance(draft.distanceKm, 2)))
+        draft.distanceKm = store.toKm(Number(creationDistance.value))
       const place = creationPlace.value
       draft.coordinates = place && Math.abs(draft.distanceKm - place.distanceAlongRouteKm) < 0.001 ? [place.longitude, place.latitude] : undefined
       if (!draft.name.trim() || draft.distanceKm <= 0 || draft.distanceKm > store.distanceKm || draft.distanceKm >= store.route.targetDistanceKm || !Number.isFinite(draft.averageSpeedKmh) || (draft.averageSpeedKmh ?? 0) <= 0 || !Number.isFinite(draft.restDurationMinutes) || draft.restDurationMinutes < 0) { checkpointEditorError.value = "Enter a valid name, distance before Finish, speed and stop duration."; return }
@@ -2077,7 +2098,11 @@
           <span><i class="dot split"></i> Split</span><span><i class="dot rest"></i> Rest stop</span
           ><span><i class="dot aid_station"></i> Aid station (A)</span>
         </div>
-        <div class="checkpoint-list">
+        <button type="button" class="checkpoint-list-toggle" :aria-expanded="checkpointListExpanded" aria-controls="checkpoint-list-body" @click="toggleCheckpointList">
+          <span>{{ checkpointListExpanded ? 'Hide' : 'Show' }} checkpoint list ({{ checkpointRows.length }})</span>
+          <span aria-hidden="true">{{ checkpointListExpanded ? '▴' : '▾' }}</span>
+        </button>
+        <div id="checkpoint-list-body" class="checkpoint-list" v-show="checkpointListExpanded">
           <div v-for="(cp, index) in checkpointRows" :key="cp.id" class="checkpoint-item">
             <span class="drag">⠿</span><i class="dot" :class="cp.type"></i>
             <div class="checkpoint-info">
@@ -2111,7 +2136,7 @@
         <div class="sidebar-foot">
           <span>ROUTE GEOMETRY</span><strong>Preserve original roads</strong
           ><small>Relocate an existing checkpoint via a route detour.</small>
-          <button type="button" class="secondary-btn" style="width: 100%; margin-top: 10px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || !!poiInsertion || !store.route.checkpoints.some(cp => cp.type !== 'finish')" @click="openRouteModification()">Modify Route</button>
+          <button type="button" class="primary-btn" style="width: 100%; margin-top: 10px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || !!poiInsertion || !store.route.checkpoints.some(cp => cp.type !== 'finish')" @click="openRouteModification()">Modify Route</button>
         </div>
       </aside>
 
@@ -2195,7 +2220,7 @@
         <div class="table-panel panel">
           <div class="panel-heading checkpoint-table-heading">
             <span>Checkpoint details <span class="muted">{{ checkpointRows.length }} checkpoints</span></span>
-            <button class="secondary-btn print-open-btn" :disabled="checkpointRows.length === 0" @click="openPrintSetup">Print checkpoints</button>
+            <button class="primary-btn print-open-btn" :disabled="checkpointRows.length === 0" @click="openPrintSetup">Print checkpoints</button>
           </div>
           <div class="table-scroll">
             <table>
@@ -2227,7 +2252,7 @@
                   <td>{{ segmentDistanceDisplay(cp) }} {{ unitLabel }}</td>
                   <td>{{ dayFor(cp) }}</td>
                   <td>{{ arrivalFor(cp) }}</td>
-                  <td>{{ cp.restDurationMinutes ? cp.restDurationMinutes + ' min' : '—' }}</td>
+                  <td>{{ cp.restDurationMinutes ? displayStopMinutes(cp.restDurationMinutes) + ' min' : '—' }}</td>
                   <td>{{ cp.type === 'finish' ? '—' : departureFor(cp) }}</td>
                   <td><button class="table-edit" @click="editCheckpoint(cp)">Edit</button></td>
                 </tr>
@@ -2449,7 +2474,7 @@
           /></label>
           <label
             >Stop duration (minutes)<input
-              v-model.number="checkpointDraft.restDurationMinutes"
+              v-model.number="draftRestDisplay"
               type="number"
               min="0"
               max="1440"
@@ -2527,7 +2552,7 @@
             <strong v-else-if="field.key === 'segmentSpeed'">{{ segmentSpeedFor(cp) }}</strong>
             <strong v-else-if="field.key === 'segmentDistance'">{{ segmentDistanceDisplay(cp) }} {{ unitLabel }}</strong>
             <strong v-else-if="field.key === 'weekday'">{{ dayFor(cp) }}</strong>
-            <strong v-else-if="field.key === 'stop'">{{ cp.restDurationMinutes ? cp.restDurationMinutes + ' min' : '—' }}</strong>
+            <strong v-else-if="field.key === 'stop'">{{ cp.restDurationMinutes ? displayStopMinutes(cp.restDurationMinutes) + ' min' : '—' }}</strong>
           </div>
         </div>
       </article>

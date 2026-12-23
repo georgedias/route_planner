@@ -34,7 +34,7 @@ const prefs=computed(()=>settings.poiPreferences)
 const unit=computed(()=>props.route.distanceUnit)
 const radii=computed(()=>poiStandardRadiusOptions(unit.value))
 const anchors=computed(()=>discoveryAnchors(props.route,props.actualDistanceKm))
-const formatDistance=(km:number,precision=2)=>(unit.value==='mi'?km/1.609344:km).toFixed(precision)+' '+unit.value
+const formatDistance=(km:number,precision=2)=>(unit.value==='mi'?km/1.609344:km).toFixed(Math.min(2,precision))+' '+unit.value
 const scope=computed<DiscoveryScope>(()=>mode.value==='whole'?{kind:'whole'}:mode.value==='interval'?{kind:'interval',from:from.value,to:to.value}:{kind:'checkpoints',ids:selected.value})
 const selectedCount=(category:CategoryId)=>poiCategoryEntities(category).filter(id=>prefs.value.entityIds.includes(id)).length
 const scopeError=computed(()=>{
@@ -200,7 +200,7 @@ const coverageText=computed(()=>{
           <small>{{p.facility.entityIds.map(entityLabel).join(' · ')}}</small>
           <small>{{formatDistance(p.scopeDistanceKm)}} {{mode==='checkpoints'?'from nearest selected checkpoint':'from selected route'}}</small>
           <small v-if="p.nearCenters.length">Near: {{p.nearCenters.map(c=>c.name).join(', ')}}</small>
-          <small v-if="p.matches.length">Route occurrence{{p.matches.length===1?'':'s'}}: {{p.matches.map(m=>formatDistance(m.occurrence.distanceKm,3)+' (edge '+(m.occurrence.edgeIndex+1)+')').join(' · ')}}</small>
+          <small v-if="p.matches.length">Route occurrence{{p.matches.length===1?'':'s'}}: {{p.matches.map(m=>formatDistance(m.occurrence.distanceKm,2)+' (edge '+(m.occurrence.edgeIndex+1)+')').join(' · ')}}</small>
           <small v-if="p.facility.positionKind==='representative-center'">Mapped center, not verified entrance.</small>
           <small v-if="p.facility.mappingConfidence==='candidate-limited'">Facility type requires confirmation.</small>
           <small v-if="p.facility.openingHours">Mapped hours: {{p.facility.openingHours}}</small>

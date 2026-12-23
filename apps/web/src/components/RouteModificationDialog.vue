@@ -220,7 +220,7 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
       <div v-if="source === 'discovery' && !places.length" class="modal-field-note full-field">Use {{ enhanced ? 'Enhanced POI Discovery' : 'Rest stop discovery' }} to find places, then reopen this dialog.</div>
       <div v-if="selectedPoi" class="modal-field-note full-field">
         <strong>Mapped facility destination</strong>
-        <div v-if="selectedPoi.occurrenceDistancesKm.length">Route occurrence{{ selectedPoi.occurrenceDistancesKm.length===1?'':'s' }}: {{ selectedPoi.occurrenceDistancesKm.map(km=>formatDistance(km,3)+' '+unit).join(' · ') }}</div>
+        <div v-if="selectedPoi.occurrenceDistancesKm.length">Route occurrence{{ selectedPoi.occurrenceDistancesKm.length===1?'':'s' }}: {{ selectedPoi.occurrenceDistancesKm.map(km=>formatDistance(km,2)+' '+unit).join(' · ') }}</div>
         <div v-if="selectedPoi.occurrenceDistancesKm.length!==1">Select the intended existing checkpoint and review the route anchors. No occurrence is automatically chosen.</div>
         <div v-for="warning in selectedPoi.warnings" :key="warning">{{ warning }}</div>
         <div>Mapped positions do not establish cycling access or riding distance. Review the calculated route before applying.</div>

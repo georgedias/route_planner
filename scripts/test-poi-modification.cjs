@@ -74,7 +74,7 @@ after(()=>{app?.unmount();dom?.window.close();for(const k of names){if(previous[
 const wait=async()=>{await vue.nextTick();await new Promise(r=>setTimeout(r,20));await vue.nextTick()}
 async function mount(p,mode='out-and-back',enhanced=true,useProduction=false,options={}){
  app?.unmount();fetches=[];routingBodies=[];production=useProduction
- const r=vue.reactive(options.route||route()),original=JSON.stringify(r),events=[],places=vue.ref(enhanced?enhancedModificationPlaces(options.places||[p]):[{id:'legacy',name:'Legacy',longitude:.01023456,latitude:.00123456}])
+ const r=vue.reactive(options.route||route()),original=JSON.stringify(r),events=[],places=vue.ref(enhanced?enhancedModificationPlaces(options.places||[p]):(options.traditionalPlaces||[{id:'legacy',name:'Legacy',longitude:.01023456,latitude:.00123456}]))
  const selection=options.manual?null:{placeId:places.value[0].id,mode}
  app=vue.createApp({render:()=>vue.h(Dialog,{route:r,places:places.value,selection,enhanced,discoveryRadiusKm:options.radius??1,formatDistance:(km,n=1)=>(options.unit==='mi'?km/1.609344:km).toFixed(n),unit:options.unit||'km',mapReady:true,selectingDestination:false,selectedDestination:null,onClose:()=>events.push(['close']),onApply:(...args)=>events.push(['apply',...args]),onPreview:result=>events.push(['preview',result])})});app.mount('#app');await wait()
  const doc=dom.window.document
@@ -142,7 +142,8 @@ test('POIRM-011 missing stored coordinates use spherical interpolation at checkp
 const spread=()=>[place(),place([.1],{key:{provider:'osm',elementType:'node',elementId:'10'},position:[0,.001],name:'Near start'}),place([2*leg],{key:{provider:'osm',elementType:'node',elementId:'20'},position:[.02,.001],name:'Near turn'})]
 const distinctRoute=()=>{const r=route();r.checkpoints[0].coordinates=[0,0];r.checkpoints[0].distanceKm=0;return r}
 async function change(h,name,value){const s=h.select(name);s.value=value;s.dispatchEvent(new dom.window.Event('change',{bubbles:true}));await wait()}
-const nearby=h=>h.doc.querySelector('.nearby-filter input')
+const nearby=h=>h.doc.querySelector('.nearby-filter:not(.poi-other-filter) input')
+const other=h=>h.doc.querySelector('.poi-other-filter input')
 test('POIRM-012 manual dialog defaults to nearby only; checkpoint change filters, excludes old choice and never makes another request',async()=>{
  const h=await mount(place(),'out-and-back',true,false,{manual:true,places:spread(),route:distinctRoute(),radius:.5})
  assert(nearby(h).checked&&nearby(h).disabled)
@@ -155,9 +156,10 @@ test('POIRM-012 manual dialog defaults to nearby only; checkpoint change filters
  assert.match(h.doc.body.textContent,/Previous destination is outside/);assert(h.button('Calculate test geometry').disabled)
  nearby(h).click();await wait();assert.equal(sel.options.length,4);assert.equal(sel.value,'');assert.equal(fetches.length,1);assert.equal(JSON.stringify(h.r),h.original)
 })
-test('POIRM-013 map-driven POI remains selected with filter off; explicit filter can exclude it, empty radius and miles label handled',async()=>{
+test('POIRM-013 map-driven POI is the only choice by default; explicit expansion and radius filter remain available',async()=>{
  const h=await mount(place(),'out-and-back',true,false,{places:spread(),route:distinctRoute(),radius:.1,unit:'mi'})
- const sel=h.select('Discovered point of interest');assert.equal(sel.value,'osm:way:42');assert(!nearby(h).checked)
+ const sel=h.select('Discovered point of interest');assert.equal(sel.value,'osm:way:42');assert(sel.disabled);assert.deepEqual([...sel.options].map(o=>o.value),['osm:way:42']);assert.equal(nearby(h),null);assert(!other(h).checked)
+ other(h).click();await wait();assert(!sel.disabled);assert.equal(sel.options.length,4);assert(!nearby(h).checked);assert.equal(sel.value,'osm:way:42')
  nearby(h).click();await wait()
  assert.equal(sel.value,'');assert.equal(sel.options.length,1);assert.match(h.doc.body.textContent,/0 of 3 discovered POIs within 0.06 mi/);assert.match(h.doc.body.textContent,/No discovered POIs within this radius/)
  nearby(h).click();await wait();assert.equal(sel.options.length,4);assert.equal(sel.value,'');assert.equal(fetches.length,1)
@@ -169,4 +171,20 @@ test('POIRM-014 traditional mode remains unfiltered and manual custom destinatio
  await change(e,'Existing checkpoint','second')
  await change(e,'Destination source','custom');assert.equal(nearby(e),null);assert(e.doc.querySelector('input[placeholder="-90 to 90"]'))
  assert.equal(fetches.length,1)
+})
+
+
+test('POIRM-015 traditional map selection is locked to the clicked place; explicit expansion and return restore it',async()=>{
+ const places=[{id:'legacy',name:'Legacy',longitude:.01023456,latitude:.00123456},{id:'other',name:'Other',longitude:.02,latitude:.001}]
+ const h=await mount(place(),'out-and-back',false,false,{traditionalPlaces:places})
+ const sel=h.select('Discovered rest stop');assert(sel.disabled);assert.deepEqual([...sel.options].map(o=>o.value),['legacy'])
+ other(h).click();await wait();assert(!sel.disabled);assert.equal(sel.options.length,3)
+ await change(h,'Discovered rest stop','other');assert.equal(sel.value,'other')
+ other(h).click();await wait();assert(sel.disabled);assert.equal(sel.value,'legacy');assert.equal(sel.options.length,1);assert.equal(JSON.stringify(h.r),h.original)
+})
+test('POIRM-016 disappearing clicked POI never silently selects an alternative',async()=>{
+ const h=await mount(place(),'out-and-back',true,false,{places:spread(),route:distinctRoute()})
+ const sel=h.select('Discovered point of interest');h.places.value=h.places.value.filter(p=>p.id!=='osm:way:42');await wait()
+ assert(sel.disabled);assert.equal(sel.value,'');assert(h.button('Calculate test geometry').disabled);assert.match(h.doc.body.textContent,/selected POI is no longer available/)
+ other(h).click();await wait();assert(!sel.disabled);assert.equal(sel.value,'');assert.equal(sel.options.length,3)
 })

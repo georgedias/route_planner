@@ -158,3 +158,11 @@ test('POIUI-015 checkpoint search reports areas, not search engines or partition
  h.button('Search POIs').click();await wait();fetches[0].resolve(result());await wait()
  assert.match(h.doc.querySelector('.feedback').textContent,/1 of 1 search area completed/);assert.doesNotMatch(h.doc.querySelector('.feedback').textContent,/partition|search engines|Truncated/)
 })
+test('POIUI-016 partial section coverage warning retains verified map and list results',async()=>{
+ const h=await mount();h.button('Search POIs').click();await wait()
+ const place={key:{provider:'osm',elementType:'node',elementId:'11'},entityIds:['fuel'],position:[.05,0],positionKind:'mapped-point',mappingConfidence:'standard',name:'Verified stop'}
+ fetches[0].resolve(result('partial',[place],{coverage:{plannedPartitions:3,completedPartitions:2,truncated:false,gaps:['partition-2']},diagnostics:['provider-coverage-unavailable']}));await wait()
+ const block=h.doc.querySelector('.feedback')
+ assert(block.classList.contains('warning'));assert.match(block.textContent,/Partial results — 1 place found/);assert.match(block.textContent,/2 of 3 route sections searched/);assert.match(block.textContent,/one or more requested search areas/);assert.doesNotMatch(block.textContent,/entire selected area/)
+ assert.match(h.doc.querySelector('.place').textContent,/Verified stop/);assert.equal(h.events.at(-1)[0].length,1);assert.equal(JSON.stringify(h.r),h.before)
+})

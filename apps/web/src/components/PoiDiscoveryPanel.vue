@@ -74,7 +74,7 @@ onBeforeUnmount(()=>clear())
 const entityLabel=(id:string)=>POI_ENTITIES.find(e=>e.id===id)?.label??id
 const diagnosticLabels:Record<string,string>={
   'provider-not-qualified':'Enhanced POI provider is not configured on the ERP API. Configure an approved Overpass endpoint and restart the API to enable this search. Traditional Rest Stops remains available.',
-  'provider-coverage-unavailable':'No approved discovery provider covers the entire selected area and search radius. Try a smaller area or use Traditional Rest Stops.',
+  'provider-coverage-unavailable':'No approved discovery provider covers one or more requested search areas and their search radius. Try a smaller area or use Traditional Rest Stops.',
   'unsupported-geography':'This geographic scope is not supported by the configured query model.',
   'partition-limit':'Try a shorter route interval or fewer checkpoints to search the remaining areas.',
   'attempt-limit':'The search attempt limit was reached.',

@@ -84,6 +84,15 @@ export interface PoiQueryPlan {
   readonly totalPartitions:number
   readonly omittedPartitions:number
 }
+/** Original (unsimplified) geometry represented by this query section. Adjacent
+ * corridor sections share their boundary vertex; point sections are independent.
+ */
+export function poiPartShape(plan:PoiQueryPlan,part:PoiSearchPart):PoiSearchShape{
+  const shape=plan.request.shape
+  return shape.kind==='corridor'
+    ?{kind:'corridor',coordinates:shape.coordinates.slice(part.from,part.to+1)}
+    :{kind:'points',centers:shape.centers.slice(part.from,part.to+1)}
+}
 function simplify(coords:readonly PoiSearchCoordinate[],budget:number):number[]{
   const vectors=coords.map(vector),lengths=vectors.map((v,i)=>i?R*angle(vectors[i-1],v):0)
   const keep=new Set([0,coords.length-1]),stack:[number,number][]=[[0,coords.length-1]]

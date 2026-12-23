@@ -116,9 +116,9 @@ test('calculation aggregates warnings from independent legs without duplicates',
 const undoAppSource = require('node:fs').readFileSync(path.resolve(__dirname, '../apps/web/src/App.vue'), 'utf8');
 const undoCssSource = require('node:fs').readFileSync(path.resolve(__dirname, '../apps/web/src/style.css'), 'utf8');
 test('undo presentation remains conditional and blocks busy or modal interaction', () => {
-  assert.match(undoAppSource, /v-if="store\.canUndoModification" class="panel route-undo-panel"/);
-  assert.match(undoAppSource, /:disabled="routeModificationOpen \|\| store\.transactionBusy"/);
-  assert.match(undoAppSource, /if \(routeModificationOpen\.value \|\| store\.transactionBusy \|\| !store\.canUndoModification\) return/);
+  assert.match(undoAppSource, /v-if=\"store\.canUndoModification && store\.undoKind === 'geometry'\" class=\"panel route-undo-panel\"/);
+  assert.match(undoAppSource, /:disabled="routeModificationOpen \|\| store\.transactionBusy \|\| !!poiInsertion \|\| autoComputeOpen"/);
+  assert.match(undoAppSource, /if \(routeModificationOpen\.value \|\| store\.transactionBusy \|\| !store\.canUndoModification \|\| autoComputeOpen\.value\) return/);
 });
 test('undo presentation includes accessible label, decorative icon and supporting description', () => {
   assert.match(undoAppSource, /aria-describedby="route-undo-description"/);
@@ -132,3 +132,20 @@ test('undo presentation specifies amber contrast, hover, focus and reduced motio
   assert.match(undoCssSource, /\.route-undo-btn:focus-visible\s*\{[^}]*outline:/);
   assert.match(undoCssSource, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.route-undo-btn\s*\{ animation: none;/);
 });
+
+test('planning undo is exclusively above checkpoint details; geometry undo remains below the map',()=>{
+  const geometry=undoAppSource.indexOf(`v-if="store.canUndoModification && store.undoKind === 'geometry'"`)
+  const planning=undoAppSource.indexOf(`v-if="store.canUndoModification && store.undoKind === 'planning'"`)
+  const map=undoAppSource.indexOf('id="route-preview-panel"')
+  const elevation=undoAppSource.indexOf('class="elevation-panel panel"')
+  const checkpoint=undoAppSource.indexOf('class="table-panel panel"')
+  assert(map>=0&&map<geometry&&geometry<elevation&&elevation<planning&&planning<checkpoint)
+  assert.match(undoAppSource.slice(geometry,elevation),/Undo route modification/)
+  assert.doesNotMatch(undoAppSource.slice(geometry,elevation),/Undo Auto Compute/)
+  const panel=undoAppSource.slice(planning,checkpoint)
+  assert.match(panel,/Undo Auto Compute/)
+  assert.match(panel,/aria-describedby="planning-undo-description"/)
+  assert.match(panel,/id="planning-undo-description"/)
+  assert.match(panel,/:disabled="routeModificationOpen \|\| store\.transactionBusy \|\| !!poiInsertion \|\| autoComputeOpen"/)
+  assert.match(panel,/@click="undoModification"/)
+})

@@ -6,6 +6,7 @@ import { parseRouteFile } from '../services/routeFiles'
 import { KM_PER_MILE } from '../config/appConfig'
 import { prepareRouteApplication, prepareRouteUndo, type RouteUndo } from '../services/routeTransaction'
 import type { ModificationDraft } from '../services/routeModificationDraft'
+import { preparePoiInsertionApplication, type PoiInsertionDraft, type PoiInsertionResult } from '../services/poi/poiStopInsertion'
 import type { CalculationResult } from '../services/routeCalculation'
 import { consumePlanningApplication, currentAppliedSchedule, type PlanningApplication } from '../services/planning/planningApplication'
 import { useAppSettingsStore } from './settingsStore'
@@ -434,6 +435,17 @@ export const useRouteStore = defineStore('route', () => {
     }); error.value = ''; notice.value = 'Route modification applied and saved.' }
     finally { transactionBusy.value = false }
   }
+  async function applyPoiInsertion(draft: PoiInsertionDraft, result: PoiInsertionResult, workspaceKey: string) {
+    if (!commit || transactionBusy.value) throw new Error('Route persistence unavailable or busy.')
+    if (workspaceKey !== transactionWorkspace) throw new Error('Workspace changed; calculate again.')
+    const prepared = preparePoiInsertionApplication(route.value, draft, result)
+    transactionBusy.value = true
+    try { await commit(prepared.undo.before, prepared.route, () => {
+      route.value = prepared.route
+      undoSnapshot.value = prepared.undo
+    }); error.value = ''; notice.value = 'New POI checkpoint added and saved.' }
+    finally { transactionBusy.value = false }
+  }
   async function applyAutoCompute(application: PlanningApplication) {
     if (!commit || transactionBusy.value) throw new Error('Route persistence unavailable or busy.')
     const next = consumePlanningApplication(application, route.value, transactionWorkspace)
@@ -468,6 +480,7 @@ export const useRouteStore = defineStore('route', () => {
     configureTransaction,
     transactionBusy,
     applyRouteModification,
+    applyPoiInsertion,
     undoRouteModification,
     notice,
     error,

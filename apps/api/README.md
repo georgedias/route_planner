@@ -94,7 +94,7 @@ Route coordinates are sent to the configured Overpass service. OpenStreetMap dat
 
 ## Enhanced POI Discovery — approved provider registry
 
-`POST /api/v1/pois/search` uses an optional ordered, API-side registry, configured with `ERP_POI_OVERPASS_PROVIDERS` (JSON array, maximum eight providers). Each entry has a unique safe diagnostic `id`, an approved HTTPS `endpoint` without credentials/query/fragment, and `coverage`: either `"global"` or a qualified rectangle `[west, south, east, north]` in decimal degrees.
+`POST /api/v1/pois/search` uses an optional ordered, API-side registry, configured with `ERP_POI_OVERPASS_PROVIDERS` (JSON array, maximum eight providers). Each entry has a unique safe diagnostic `id`, an approved HTTPS `endpoint` without credentials/query/fragment, and `coverage`: one of `"global"`, a qualified rectangle `[west, south, east, north]` in decimal degrees, or `{"rectangles":[[west,south,east,north],...]}` (1–32 explicitly qualified rectangles for a single endpoint).
 
 Example (illustrative endpoints and coverage; replace with operator-approved values):
 
@@ -111,11 +111,51 @@ For Windows Command Prompt, set the JSON on one line; do not escape the embedded
 set "ERP_POI_OVERPASS_PROVIDERS=[{"id":"central","endpoint":"https://central.example.invalid/api/interpreter","coverage":[-103,36,-94,41]},{"id":"world","endpoint":"https://global.example.invalid/api/interpreter","coverage":"global"}]"
 ```
 
-Order determines preference among coverage-qualified endpoints. ERP checks the entire selected geometry, physical search radius and conservative simplification margin automatically. It does not use the browser's location or map tile provider to select an endpoint. A regional provider is not contacted for uncovered scopes, even if another region of the same route is covered. The first eligible endpoint is preferred, subject to the existing health-related cooldown and bounded failover. Multiple regions can be configured once; no per-route rectangle edits are needed. A rectangle is an operator assertion of complete provider coverage, not a guarantee of POI completeness or an automatically inferred coverage area.
+Order determines preference among coverage-qualified endpoints. ERP checks each planned section independently against the original geometry, physical search radius and conservative simplification margin. It does not use the browser's location or map tile provider to select an endpoint. Each checkpoint search area or route section must be fully covered by its selected provider. The first eligible endpoint is preferred, subject to the existing health-related cooldown and bounded failover. Uncovered sections are reported as gaps; verified results from other sections are retained. Multiple regions can be configured once; no per-route rectangle edits are needed. A rectangle is an operator assertion of complete provider coverage, not a guarantee of POI completeness or an automatically inferred coverage area.
 
 An explicit nonempty registry setting replaces the legacy Enhanced POI configuration (an explicit JSON empty array disables Enhanced POI providers). If the registry is unset or blank, the existing `ERP_POI_OVERPASS_URL` / `ERP_POI_OVERPASS_COVERAGE=global` and optional `ERP_POI_OVERPASS_FALLBACK_URL` / `ERP_POI_OVERPASS_FALLBACK_COVERAGE=global|bbox` / `ERP_POI_OVERPASS_FALLBACK_BBOX` remain supported. Invalid registry configuration fails closed; it does not silently enable the legacy endpoints. Restart the API after changing its environment.
 
-`ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS` and `ERP_POI_DIAGNOSTICS=true` continue to apply. Diagnostics identify the selected provider by registry ID, not by endpoint URL or route coordinates. All providers share the existing attempt ceiling, rate limit, deadline and freshness controls. This is full-scope selection; partition-level geographic failover is a subsequent increment. Traditional Rest Stops configuration and behavior are unchanged.
+`ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS` and `ERP_POI_DIAGNOSTICS=true` continue to apply. Diagnostics identify the selected provider by registry ID, not by endpoint URL or route coordinates. All providers share the existing attempt ceiling, rate limit, deadline and freshness controls. Provider selection and failover occur per section. The existing geometry partitioning and four-attempt limit are unchanged: a section crossing a coverage boundary still needs a provider that covers the entire buffered section; ERP does not dynamically split sections at provider boundaries. A shorter interval may help. Complete results alone are cached; deadline expiry retains verified partial results, whereas explicit cancellation discards results. Traditional Rest Stops configuration and behavior are unchanged.
+
+### Worldwide deployment readiness and provider qualification
+
+Multiple rectangles are useful where an approved service covers several distinct areas. Example (synthetic coverage; not a real provider assertion):
+
+```json
+{"id":"regional","endpoint":"https://regional.example.invalid/api/interpreter","coverage":{"rectangles":[[-103,36,-94,41],[-89,33,-84,37]]}}
+```
+
+ERP checks that every conservatively buffered point or arc is contained in at least one rectangle of the same provider, for both original and transmitted geometry. It never replaces several areas with their combined bounding rectangle. Gaps and uncertain boundary cases require a qualified alternate. Overlapping areas can contribute to a section only if every individual buffered envelope is contained; the method deliberately may reject some union-covered boundary cases. The existing global, single-rectangle and legacy variables remain compatible. Named continent labels are not geographic proof; polygon coverage and dynamic geographic-boundary splitting are not implemented.
+
+**Production provider candidates (documentation reviewed 2026-12-21, not live-qualified):**
+
+| Candidate | Published scope / endpoint |
+|---|---|
+| Private.coffee | Global dataset: `https://overpass.private.coffee/api/interpreter` |
+| Dresel Europe | Geofabrik Europe: `https://ovp.dresel.systems/api/interpreter` |
+| Dresel North America | Geofabrik North America: `https://ovp.dresel.systems/api-na/interpreter` |
+| Dresel Central America | Geofabrik Central America: `https://ovp.dresel.systems/api-ca/interpreter` |
+| Dresel South America | Geofabrik South America: `https://ovp.dresel.systems/api-sa/interpreter` |
+| Dresel Asia | Geofabrik Asia: `https://ovp.dresel.systems/api-as/interpreter` |
+| Dresel Africa | Geofabrik Africa: `https://ovp.dresel.systems/api-af/interpreter` |
+| Dresel Oceania | Geofabrik Oceania: `https://ovp.dresel.systems/api-oc/interpreter` |
+
+References: [Private.coffee terms and privacy](https://overpass.private.coffee/), [Dresel FAQ (coverage and usage)](https://ovp.dresel.systems/en/faq.html), [Dresel privacy notice](https://ovp.dresel.systems/en/impressum.html), [OSM public instance directory](https://wiki.openstreetmap.org/wiki/Overpass_API).
+
+Dresel's extracts are not textbook continent boundaries; its service may return HTTP success with zero results outside an extract. Do not mark these regional endpoints global or infer a rectangle from a city smoke test. Validate coverage against the provider's actual published extract and qualify conservative rectangles before registration. Neither public service guarantees availability. Respect attribution, fair use, a meaningful contact-bearing User-Agent, and provider guidance on contacting operators before significant load. The main FOSSGIS Overpass endpoint has restrictions on app usage and is not proposed as a production fallback. Do not enable a new provider merely because it appears in this list. A second independent global provider or contracted service is still an operational qualification item; seven endpoints on one operator are not seven independent availability domains.
+
+Provider privacy policies also matter: the route geometry and search terms are sent upstream; Dresel reports keeping query text (including coordinates) and associated logs for 14 days. Private.coffee asks integrators to reference its privacy policy and avoid sending personal information. Review the disclosure and provider terms for the planned use before enabling it in production. Do not use public providers for confidential routes or as the sole source for emergency planning. Review the Traditional Rest Stops provider configuration separately, since this registry is only for Enhanced POI Discovery.
+
+**Opt-in local smoke probes** — start the development API with the approved registry and `ERP_POI_DIAGNOSTICS=true`. The script sends a single 0.50-mile public city-centre sample via ERP's loopback endpoint, not directly to Overpass. It requires a fresh, complete, positive, uncached response to report PASS. It prints no facility details and performs no automatic retries beyond ERP's existing service policy. An empty, partial, stale, cached or unavailable result is INCONCLUSIVE, not proof of coverage or absence. Look at the API diagnostic log to confirm which provider actually served the sample.
+
+```cmd
+node scripts/probe-poi-worldwide.cjs --list
+node scripts/probe-poi-worldwide.cjs kansas
+```
+
+Run one sample at a time, waiting at least 60 seconds between invocations and respecting any longer provider cooldown. Other sample names: `coldwater`, `london`, `lisbon`, `paris`, `tokyo`, `sydney`, `sao-paulo`, `nairobi`, `guatemala-city`. An optional final argument selects a different local API port. The probe uses `ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS` if set in its own command prompt, otherwise 168 hours. Run from a separate command prompt while the API is running. A probe PASS qualifies that particular test response only; international route, provider boundary, freshness, failover and hosted network verification remain necessary.
+
+**Render deployment**: add the approved one-line JSON registry as `ERP_POI_OVERPASS_PROVIDERS` in the API Web Service's Environment settings (plain JSON value, not a shell command); use `ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS=168` initially and `ERP_POI_DIAGNOSTICS=false` for normal production. Use Save only until the planned controlled v1.3.0 deploy. Verify provider terms, actual extract coverage, privacy notice, permitted load and live probe evidence before release. The shared upstream budget is per API process, not a distributed limit; any future multi-instance scaling requires a coordinated capacity and rate-limit review. [Render environment configuration](https://render.com/docs/configure-environment-variables).
 
 ## Security and readiness
 

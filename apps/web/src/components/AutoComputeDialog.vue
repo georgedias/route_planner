@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { RoutePlan, LocalWindow, StartClock } from '../types/route'
-import { createAutoComputeDraft, draftPlanningConfig, validateAutoComputeDraft, displaySpeed, deviceStartZone, formatRideClock, stepPacingValue, terrainFactorEffect, terrainRatioPercent, terrainCoveragePresentation } from '../services/planning/autoComputeDraft'
+import { createAutoComputeDraft, draftPlanningConfig, validateAutoComputeDraft, displaySpeed, deviceStartZone, formatRideClock, stepPacingValue, terrainFactorEffect, terrainRatioPercent, terrainCoveragePresentation, stalePlanningReferences, removeStalePlanningReferences } from '../services/planning/autoComputeDraft'
 import { capturePlanningSnapshot } from '../services/planning/routeSnapshot'
 import { resolvePlanningStart } from '../services/planning/geographicTime'
 import { prepareRouteGeography, createGeographicAssetReader } from '../services/planning/geographicProvider'
@@ -25,6 +25,7 @@ const outcome=shallowRef<ComputationOutcome|null>(null)
 const presentation=computed(()=>outcome.value?describeComputation(outcome.value):null)
 const resultPanel=ref<HTMLElement|null>(null)
 const warningPanel=ref<HTMLElement|null>(null)
+const validationPanel=ref<HTMLElement|null>(null)
 let generation=0
 let closed=false
 const emit=defineEmits<{close:[]}>()
@@ -111,11 +112,19 @@ const originalClock=(seconds:number)=>comparison.value?.originalStartMs!=null&&c
 const changeText=(a:number,b:number)=>Math.abs(a-b)<.000001?'Unchanged':'Changed'
 const signedTime=(s:number)=>s<0?'−'+formatComputationDuration(-s):formatComputationDuration(s)
 const duration=(s:number)=>Math.floor(s/3600)+'h '+format((s%3600)/60)+'m'
-const liveError=computed(()=>{if(!draft.value)return initialization.error;try{draftPlanningConfig(draft.value,route);return ''}catch(e){return errorText(e)}})
+const staleReferences=computed(()=>draft.value&&snapshot?stalePlanningReferences(draft.value,snapshot):[])
+const staleReferenceMessage='Saved checkpoint constraints need review.'
+function clearStaleReferences(){
+  if(!draft.value||!snapshot||stale.value||applying.value||busy.value||computing.value)return
+  removeStalePlanningReferences(draft.value,snapshot)
+  status.value='Outdated references removed from this draft only. Review the checkpoint constraints before calculating.'
+}
+const liveError=computed(()=>{if(!draft.value)return initialization.error;if(staleReferences.value.length)return staleReferenceMessage;try{draftPlanningConfig(draft.value,route);return ''}catch(e){return errorText(e)}})
 const validationMessage=computed(()=>stale.value?'The active route or workspace changed. Close and reopen Auto Compute.':liveError.value||error.value)
 // Presentation only: the canonical draft validator still controls eligibility.
 const validationWarning=computed(()=>{
   const message=validationMessage.value
+  if(message===staleReferenceMessage)return {title:'Review saved checkpoint constraints',detail:'The route or checkpoint order has changed. The following saved references no longer match the current route.',guidance:'Remove these outdated references from this draft, then review and reselect any constraints you still need. Other constraints, checkpoint details and the saved route are unchanged until you Apply.'}
   if(message==='Invalid bounds: min <= preferred <= max required'){
     const invalid=(b:{min:string;preferred:string;max:string},speed:boolean)=>{
       const values=[b.min,b.preferred,b.max].map(Number)
@@ -138,7 +147,7 @@ async function revealWarning(message:string){
 }
 watch(validationMessage,(message,previous)=>{
   // Avoid pulling the viewport away repeatedly while the same error persists.
-  if(message&&message!==previous)void revealWarning(message)
+  if(message&&message!==previous&&!controller)void revealWarning(message)
 },{flush:'post'})
 function lockSpeed(checked:boolean){
   if(!draft.value||!leg.value)return
@@ -221,7 +230,6 @@ function diagnosticLocation(d:{checkpointId?:string;legId?:string}){
   const id=d.checkpointId??snapshot?.legs.find(l=>l.id===d.legId)?.toCheckpointId
   return id?snapshot?.checkpoints.find(c=>c.id===id)?.name??id:''
 }
-const preciseBound=(seconds:number)=>seconds.toLocaleString(undefined,{maximumFractionDigits:3})+' s'
 
 watch(draft,()=>{
   const hadComputation=computing.value||outcome.value!==null
@@ -250,7 +258,18 @@ async function validate(){
     if(checks.length)error.value=checks.join('\n')
     else status.value='Configuration validated. '+status.value+' No pacing calculation has been performed.'
   }catch(e){if(!current.signal.aborted)error.value=errorText(e)}
-  finally{if(controller===current){controller=undefined;busy.value=false}}
+  finally{
+    if(controller===current){
+      busy.value=false
+      // Keep ownership through the DOM update so only this request scrolls.
+      await nextTick()
+      if(controller===current&&!closed&&!stale.value){
+        controller=undefined
+        const panel=validationMessage.value?warningPanel.value:validationPanel.value
+        panel?.scrollIntoView?.({block:'center'})
+      }
+    }
+  }
 }
 onMounted(()=>{dialog.value?.showModal();void revealWarning(validationMessage.value)})
 onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
@@ -447,7 +466,7 @@ onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
           </div></template>
         </template>
       </section>
-      <p v-if="status" class="ac-status" role="status">{{ status }}</p>
+      <p v-if="status" ref="validationPanel" class="ac-status" role="status">{{ status }}</p>
       <section v-if="computing" class="ac-execution" aria-label="Computation progress" aria-busy="true">
         <h3>Calculating pacing plan</h3>
         <div class="ac-progress" role="status"><span class="ac-spinner" aria-hidden="true"></span>{{ stage?computationPhaseLabels[stage]:'Starting background computation' }}</div>
@@ -526,15 +545,15 @@ onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
             </div>
           </div>
           <div v-if="presentation.computed.optimization.bounds" class="ac-bounds">
-            <h4>Minimum-duration evidence</h4>
-            <p class="ac-note">Bounds concern the fastest possible schedule under the modeled constraints, not the preference-ranked proposal. A verified upper bound need not meet the time objectives.</p>
+            <h4>Fastest possible ride time</h4>
+            <p class="ac-note">These times help you judge how quickly the ride could be completed with your current speed limits, stop durations and checkpoint constraints. They include riding and stopped time, and are not the recommended pacing plan.</p>
             <dl class="ac-result-grid">
-              <div><dt>Proven lower bound (approx.)</dt><dd>{{ formatComputationDuration(presentation.computed.optimization.bounds.lowerSec) }}</dd><small>{{ preciseBound(presentation.computed.optimization.bounds.lowerSec) }}</small></div>
-              <div><dt>Verified upper bound (approx.)</dt><dd>{{ presentation.computed.optimization.bounds.upperSec===null?'Not established':formatComputationDuration(presentation.computed.optimization.bounds.upperSec) }}</dd><small v-if="presentation.computed.optimization.bounds.upperSec!==null">{{ preciseBound(presentation.computed.optimization.bounds.upperSec) }}</small></div>
+              <div><dt>Cannot finish sooner than (approx.)</dt><dd>{{ formatComputationDuration(presentation.computed.optimization.bounds.lowerSec) }}</dd><small>A theoretical limit; this time may not be achievable.</small></div>
+              <div><dt>Fastest valid ride found (approx.)</dt><dd>{{ presentation.computed.optimization.bounds.upperSec===null?'None found yet':formatComputationDuration(presentation.computed.optimization.bounds.upperSec) }}</dd><small v-if="presentation.computed.optimization.bounds.upperSec!==null">A ride checked against your constraints, even if it misses your time limit or desired buffer.</small></div>
             </dl>
-            <p class="ac-note" v-if="presentation.computed.optimization.bounds.minimumStatus==='certified-within-tolerance'">Minimum established within {{ presentation.computed.optimization.bounds.toleranceSec }} seconds for this model.</p>
-            <p class="ac-note" v-else-if="presentation.computed.optimization.bounds.gapSec!==null">Bound gap: {{ preciseBound(presentation.computed.optimization.bounds.gapSec) }}. Exact minimum is not established.</p>
-            <p class="ac-note" v-else>No verified upper bound. Exact minimum is not established.</p>
+            <p class="ac-note" v-if="presentation.computed.optimization.bounds.minimumStatus==='certified-within-tolerance'">The calculation has confirmed the fastest possible ride time for these settings to within {{ presentation.computed.optimization.bounds.toleranceSec }} seconds.</p>
+            <p class="ac-note" v-else-if="presentation.computed.optimization.bounds.gapSec!==null">A faster ride may be possible. The two times differ by about {{ formatComputationDuration(Math.max(0,presentation.computed.optimization.bounds.gapSec)) }}. The exact fastest time is not known.</p>
+            <p class="ac-note" v-else>No ride meeting all your speed, stop and checkpoint constraints has been confirmed yet. This does not, by itself, mean the ride is impossible.</p>
           </div>
         </template>
         <details v-if="presentation.diagnostics.length" class="ac-diagnostics" :open="presentation.severity==='warning'">
@@ -550,6 +569,10 @@ onBeforeUnmount(()=>{closed=true;invalidate();client.dispose()})
       <div class="ac-warning-heading"><span aria-hidden="true">⚠</span><strong>{{ validationWarning.title }}</strong></div>
       <p v-if="validationWarning.detail">{{ validationWarning.detail }}</p>
       <p v-if="validationWarning.guidance">{{ validationWarning.guidance }}</p>
+      <template v-if="!stale && staleReferences.length">
+        <ul class="ac-stale-list"><li v-for="reference in staleReferences" :key="reference.kind+reference.id">{{ reference.label }}</li></ul>
+        <button type="button" class="secondary-btn" :disabled="applying || busy || computing" @click="clearStaleReferences">Remove outdated references from draft</button>
+      </template>
     </div>
     <div v-if="outcome?.previewEligible && route.speedMode==='overall'" class="ac-warning">
       <label class="ac-check"><input type="checkbox" v-model="confirmSplit" :disabled="applying"> Switch to speed for each segment when applying this plan.</label>
@@ -618,6 +641,7 @@ label input:not([type=checkbox]),label select{display:block;width:100%;min-width
 .ac-terrain .ac-terrain-blocked{border-left:3px solid #f28a8a}
 .ac-window{padding:4px 0}
 .ac-message{white-space:pre-line;padding:12px;line-height:1.5;font-size:13px;overflow-wrap:anywhere;margin:12px 0}
+.ac-stale-list{margin:8px 0 12px;padding-left:20px;overflow-wrap:anywhere}
 .ac-warning-heading{display:flex;align-items:center;gap:8px;font-size:14px;line-height:1.4}
 .ac-warning-heading span{font-size:16px;line-height:1;flex-shrink:0}
 .ac-message p{margin:8px 0 0;color:inherit;font-size:12px;line-height:1.5}

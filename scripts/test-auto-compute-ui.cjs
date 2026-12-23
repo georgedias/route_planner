@@ -71,7 +71,7 @@ test('CU-002 calculation captures current draft and workspace; real static resul
   const input=(await protocol).decodeComputationRequest(w.request).input
   assert.equal(input.workspaceKey,'rwgps:123');assert.equal(input.route.planning.desiredBufferSec,120);assert(input.acknowledgeMismatch)
   assert(h.button('Validate configuration').disabled);assert(h.button('Cancel computation'));assert(h.doc.querySelector('progress'))
-  await w.complete();await tick();assert.match(h.result(),/Feasible pacing plan found/);assert.match(h.result(),/Static optimization/);assert.match(h.result(),/Time remaining at completion/);assert.match(h.result(),/Minimum-duration evidence/);assert(h.button('Apply').disabled)
+  await w.complete();await tick();assert.match(h.result(),/Feasible pacing plan found/);assert.match(h.result(),/Static optimization/);assert.match(h.result(),/Time remaining at completion/);assert.match(h.result(),/Fastest possible ride time/);assert.match(h.result(),/Cannot finish sooner than/);assert.match(h.result(),/Fastest valid ride found/);assert.match(h.result(),/this time may not be achievable/);assert.doesNotMatch(h.result(),/Proven lower bound|Verified upper bound|Bound gap/);assert(h.button('Apply').disabled)
   assert.equal(w.terminated,1);assert.equal(JSON.stringify(h.r),h.before)
 })
 test('CU-003 dynamic nighttime strategy uses actual worker runner report',async()=>{
@@ -423,4 +423,56 @@ test('CU-034 subsequent comparison uses verified persisted schedule rather than 
   h=await mount(accepted);await h.ack();w=await h.run();await w.complete();await tick()
   assert.match(h.result(),/previously applied verified schedule/)
   assert.equal(JSON.stringify(h.r),h.before)
+})
+
+test('CU-035 successful validation reveals the current status every time without calculating',async()=>{
+  const h=await mount(),proto=dom.window.HTMLElement.prototype,prior=proto.scrollIntoView,calls=[]
+  proto.scrollIntoView=function(options){calls.push([this,options])}
+  try{
+    await h.ack()
+    for(let i=0;i<2;i++){
+      h.button('Validate configuration').click();await tick()
+      const status=h.doc.querySelector('.ac-status')
+      assert.match(status.textContent,/Configuration validated/)
+      assert.match(status.textContent,/No pacing calculation has been performed/)
+      assert.equal(calls.length,i+1)
+      assert.equal(calls.at(-1)[0],status)
+      assert.equal(calls.at(-1)[1].block,'center')
+    }
+    assert.equal(workers.length,0);assert.equal(JSON.stringify(h.r),h.before)
+  }finally{if(prior)proto.scrollIntoView=prior;else delete proto.scrollIntoView}
+})
+test('CU-036 validation failure reveals the warning on each explicit attempt, not the ride-start status',async()=>{
+  const h=await mount(),proto=dom.window.HTMLElement.prototype,prior=proto.scrollIntoView,calls=[]
+  proto.scrollIntoView=function(options){calls.push([this,options])}
+  try{
+    for(let i=0;i<2;i++){
+      h.button('Validate configuration').click();await tick()
+      const warning=h.doc.querySelector('.ac-message')
+      assert.match(warning.textContent,/Acknowledge the actual route and target distance difference/)
+      assert.equal(calls.length,i+1);assert.equal(calls.at(-1)[0],warning)
+    }
+    await h.ack();h.button('Validate configuration').click();await tick()
+    assert.equal(h.doc.querySelector('.ac-message'),null)
+    assert.equal(calls.at(-1)[0],h.doc.querySelector('.ac-status'))
+    assert.equal(workers.length,0);assert.equal(JSON.stringify(h.r),h.before)
+  }finally{if(prior)proto.scrollIntoView=prior;else delete proto.scrollIntoView}
+})
+
+test('CU-037 stale saved references require explicit draft-only reset and preserve valid references',async()=>{
+  const {capturePlanningSnapshot}=await import('../apps/web/src/services/planning/routeSnapshot.ts')
+  const r=route(),s=capturePlanningSnapshot(r,'guest',true)
+  r.planning.speedOverridesByLegId[s.legs[0].id]={occurrenceKey:'old occurrence',lockedValue:24}
+  r.planning.restOverridesByCheckpointId.c={occurrenceKey:s.checkpoints[0].occurrenceKey,lockedValue:120}
+  const h=await mount(r);await h.ack()
+  assert.match(h.doc.querySelector('.ac-message').textContent,/Review saved checkpoint constraints/)
+  assert(h.button('Calculate').disabled)
+  h.button('Remove outdated references from draft').click();await tick()
+  assert.equal(h.doc.querySelector('.ac-message'),null)
+  assert.match(h.doc.querySelector('.ac-status').textContent,/draft only/)
+  assert.equal(JSON.stringify(h.r),h.before)
+  const w=await h.run(),input=(await protocol).decodeComputationRequest(w.request).input
+  assert.deepEqual(input.route.planning.speedOverridesByLegId,{})
+  assert.equal(input.route.planning.restOverridesByCheckpointId.c.lockedValue,120)
+  await w.complete();await tick();assert.match(h.result(),/Feasible pacing plan found/)
 })

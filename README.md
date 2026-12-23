@@ -99,6 +99,25 @@ The initial public deployment is at https://endurance-route-planner.onrender.com
 
 Render uses `/healthz` for readiness. See the [API configuration and security guidance](apps/api/README.md) and [frontend workspace guidance](apps/web/README.md).
 
+### Geographic time-zone assets (v1.3.0 release preparation)
+
+Auto Compute uses versioned IANA clock rules and a separate geographic polygon dataset for route-derived time zones and fixed-local nighttime pacing. The generated polygon directory is deliberately excluded from Git. On a clean Render Docker build, a separate build stage downloads the pinned Timezone Boundary Builder 2026f archive over HTTPS, verifies it through `scripts/build-geographic-data.py` (archive, license and generated manifest SHA-256), and copies only the resulting same-origin assets into the web build. The build fails if generation or the complete public-to-dist asset comparison fails. The final runtime image needs neither Python nor the original archive. See the included `planning-geography/NOTICE.txt` and `ODbL-1.0` for attribution and licensing.
+
+For local development, obtain the approved archive at the pinned URL in the generator. If the generated directory does not already exist, run from the repository root (substitute the actual archive location):
+
+```cmd
+python scripts\build-geographic-data.py "D:\path\to\timezones.geojson.zip"
+npm run test:planning-geography-data
+```
+
+The generator requires Python 3.11 or later and refuses to overwrite an existing output directory. Keep generated files out of Git. The real-data test suite is separate from the normal regression suite; run both before release. For a clean hosted build rehearsal:
+
+```cmd
+docker build -f deployment/render/Dockerfile -t erp:v1.3.0-candidate .
+```
+
+This command builds only a local image. It does not deploy or change Render. After a controlled deployment, verify that `/planning-geography/manifest.json`, its referenced zone assets and license/notice are served, and test automatic start-zone selection and fixed-local nighttime pacing with known routes.
+
 ### Deploy or update on Render
 
 1. For a new deployment, choose New > Blueprint in the [Render dashboard](https://dashboard.render.com), connect the repository and select the branch containing `render.yaml`. The existing deployment already uses `deployment/render`; no new service is needed.

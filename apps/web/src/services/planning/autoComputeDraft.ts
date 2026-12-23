@@ -3,8 +3,8 @@
  * Defaults are expressed in mph/minutes; canonical values use km/h and seconds.
  * Preserve exact canonical values when displayed fields are left unchanged.
  */
-import type { RoutePlan, RoutePlanningConfigV1, Bounds, Strategy, NightConstraint, TerrainConfig, RestOverride, PreferenceOverride } from '../../types/route'
-import { capturePlanningSnapshot, toKilometres, minutesToSeconds } from './routeSnapshot.ts'
+import type { RoutePlan, RoutePlanningConfigV1, Bounds, Strategy, NightConstraint, TerrainConfig, RestOverride, PreferenceOverride, PlanningSnapshot, PoiLink } from '../../types/route'
+import { capturePlanningSnapshot, toKilometres, minutesToSeconds, occurrenceKey } from './routeSnapshot.ts'
 import { assertPlanningConfig, validLocalTime } from './constraintValidation.ts'
 import { DEFAULT_TERRAIN_CONFIG, measureTerrain, type TerrainMetrics } from './terrainMetrics.ts'
 import { resolveWindow } from './geographicTime.ts'
@@ -92,11 +92,47 @@ export function createAutoComputeDraft(route:RoutePlan, deviceZone=deviceStartZo
     speedOverrides:clone(existing?.speedOverridesByLegId??{}) as Record<string,PreferenceOverride>,
     restOverrides:clone(existing?.restOverridesByCheckpointId??{}) as Record<string,RestOverride>,
     restAllocation:existing?.restAllocation??'preferred' as RoutePlanningConfigV1['restAllocation'],
-    poiLinks:clone(existing?.poiLinksByCheckpointId??{}),
+    poiLinks:clone(existing?.poiLinksByCheckpointId??{}) as Record<string,PoiLink>,
     acknowledgeMismatch:false
   }
 }
 export type AutoComputeDraft=ReturnType<typeof createAutoComputeDraft>
+/** Identify only references that no longer bind to the current occurrence.
+ * No automatic rebinding: a lock on an old leg must not affect a new leg.
+ * Reset operates on the detached draft; saved route changes only via Apply.
+ */
+export function stalePlanningReferences(d:AutoComputeDraft,snapshot:PlanningSnapshot){
+  const legs=new Map(snapshot.legs.map(l=>[l.id,l]))
+  const checkpoints=new Map(snapshot.checkpoints.map(c=>[c.id,c]))
+  const refs:{kind:'speed'|'rest'|'poi';id:string;label:string}[]=[]
+  for(const [id,o] of Object.entries(d.speedOverrides)){
+    const leg=legs.get(id)
+    if(!leg||o.occurrenceKey!==leg.occurrenceKey){
+      let destination=leg?.toCheckpointId
+      if(!destination)try{const pair=JSON.parse(id);if(Array.isArray(pair)&&typeof pair[1]==='string')destination=pair[1]}catch{/* orphaned identifier */}
+      refs.push({kind:'speed',id,label:'Incoming speed — '+(checkpoints.get(destination??'')?.name??'previous route segment')})
+    }
+  }
+  for(const [id,o] of Object.entries(d.restOverrides)){
+    const c=checkpoints.get(id)
+    if(!c||o.occurrenceKey!==c.occurrenceKey||c.type==='finish'||!c.restEligible&&(o.bounds!==undefined||o.lockedValue!==undefined||o.allocationWeight!==undefined))
+      refs.push({kind:'rest',id,label:'Stop duration / time constraints — '+(c?.name??'previous checkpoint')})
+  }
+  for(const [id,o] of Object.entries(d.poiLinks)){
+    const c=checkpoints.get(id)
+    if(!c||o.planned&&(!c.restEligible||o.reconciliation!=='valid'||occurrenceKey(o.occurrence)!==c.occurrenceKey))
+      refs.push({kind:'poi',id,label:'Planned POI association — '+(c?.name??'previous checkpoint')})
+  }
+  return refs
+}
+export function removeStalePlanningReferences(d:AutoComputeDraft,snapshot:PlanningSnapshot){
+  for(const ref of stalePlanningReferences(d,snapshot)){
+    if(ref.kind==='speed')delete d.speedOverrides[ref.id]
+    else if(ref.kind==='rest')delete d.restOverrides[ref.id]
+    else delete d.poiLinks[ref.id]
+  }
+}
+
 export function draftPlanningConfig(d:AutoComputeDraft,route:RoutePlan):RoutePlanningConfigV1 {
   const speed=(s:string,original:number)=>s===displaySpeed(original,route.distanceUnit)?original:toKilometres(number(s,'speed'),route.distanceUnit)
   const duration=(s:string,original:number)=>s===String(original/60)?original:minutesToSeconds(number(s,'duration'))

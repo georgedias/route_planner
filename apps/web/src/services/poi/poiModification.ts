@@ -6,6 +6,7 @@ import { closestEligibleCheckpoint, selectAnchorCandidates } from '../routeAncho
 import { distanceKm } from '../routeUpdateService'
 import type { ModificationMode, ModificationPlace, MapModificationSelection } from '../routeModificationDraft'
 import { facilityKey, type DiscoveredFacility } from './discoveryProjection'
+import { appendPoiInsertionAction } from './poiInsertionPresentation'
 import { poiName, poiTypeLabels, poiDetailRows, safePoiWebsite } from './poiMapPresentation'
 
 export function enhancedModificationPlaces(places: readonly DiscoveredFacility[]): ModificationPlace[] {
@@ -56,7 +57,7 @@ export function recommendModificationCheckpoint(route:RoutePlan,place:Modificati
 }
 
 export type EnhancedPopupMode='details'|'actions'
-export function buildEnhancedPoiPopup(doc:Document,place:DiscoveredFacility,mode:EnhancedPopupMode,format:(km:number,precision?:number)=>string,checkpointScope:boolean,canModify:boolean,onModify:(mode:ModificationMode)=>void,onDetails:()=>void):HTMLElement {
+export function buildEnhancedPoiPopup(doc:Document,place:DiscoveredFacility,mode:EnhancedPopupMode,format:(km:number,precision?:number)=>string,checkpointScope:boolean,canModify:boolean,onModify:(mode:ModificationMode)=>void,onDetails:()=>void,insertion?:{enabled:boolean;onSelect:()=>void}):HTMLElement {
   const content=doc.createElement('div')
   content.className='route-discovery-menu panel'
   content.setAttribute('aria-label',mode==='actions'?'Facility route planning actions':'Facility details')
@@ -79,9 +80,10 @@ export function buildEnhancedPoiPopup(doc:Document,place:DiscoveredFacility,mode
     if(dialog)b.setAttribute('aria-haspopup','dialog')
     b.addEventListener('click',handler);content.append(b)
   }
-  addButton('Add out and back',()=>onModify('out-and-back'),!canModify,true)
-  addButton('Add localized reroute',()=>onModify('reroute'),!canModify,true)
-  if(!canModify)addText('div','Add a non-finish checkpoint first.','poi-result-meta')
+  if(insertion) appendPoiInsertionAction(doc,content,insertion.enabled,insertion.onSelect)
+  addButton('Relocate checkpoint — out and back',()=>onModify('out-and-back'),!canModify,true)
+  addButton('Relocate checkpoint — localized reroute',()=>onModify('reroute'),!canModify,true)
+  if(!canModify)addText('div','Relocation requires an existing non-finish checkpoint.','poi-result-meta')
   else addText('div','Relocate an existing checkpoint. Calculate and preview before applying.','poi-result-meta')
   if(mode==='actions')addButton('View facility details',onDetails)
   return content

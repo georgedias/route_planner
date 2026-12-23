@@ -84,20 +84,27 @@ const placeId = ref(initial.placeId)
 const latitude = ref('')
 const longitude = ref('')
 const checkpoints = computed(() => props.route.checkpoints.filter(cp => cp.type !== 'finish'))
-// A manual dialog defaults to nearby destinations. Map-driven actions retain
-// the exact clicked POI until the rider explicitly enables this filter.
+// Map-driven relocation starts with only the clicked facility. The rider may
+// explicitly expand the choices; manual relocation retains its nearby filter.
+const showOtherPlaces = ref(false)
+const clickedPlaceOnly = computed(()=>!!initial.placeId && !showOtherPlaces.value)
 const nearbyOnly = ref(!initial.placeId)
 const proximityAvailable = computed(()=>!!props.enhanced && Number.isFinite(props.discoveryRadiusKm) && props.discoveryRadiusKm! > 0)
 const proximityCenter = computed(()=>proximityAvailable.value && checkpointId.value ? checkpointProximityCenter(props.route,checkpointId.value) : null)
-const proximityActive = computed(()=>proximityAvailable.value && nearbyOnly.value && !!checkpointId.value)
+const proximityActive = computed(()=>!clickedPlaceOnly.value && proximityAvailable.value && nearbyOnly.value && !!checkpointId.value)
 const nearbyPlaces = computed(()=>proximityActive.value ? checkpointNearbyPlaces(props.places,proximityCenter.value,props.discoveryRadiusKm!) : [])
-const visiblePlaces = computed(()=>proximityActive.value ? nearbyPlaces.value.map(entry=>entry.place) : props.places)
+const visiblePlaces = computed(()=>clickedPlaceOnly.value ? props.places.filter(p=>p.id===initial.placeId) : proximityActive.value ? nearbyPlaces.value.map(entry=>entry.place) : props.places)
 const nearbyDistances = computed(()=>new Map(nearbyPlaces.value.map(entry=>[entry.place.id,entry.distanceKm])))
 const filteredSelectionNotice = ref(false)
 watch([visiblePlaces,source],([places])=>{
   if(source.value==='discovery' && placeId.value && !places.some(p=>p.id===placeId.value)){
     filteredSelectionNotice.value=proximityActive.value && props.places.some(p=>p.id===placeId.value)
     placeId.value=''
+  }
+},{flush:'sync'})
+watch(showOtherPlaces,expanded=>{
+  if(!expanded && initial.placeId){
+    placeId.value=props.places.some(p=>p.id===initial.placeId)?initial.placeId:''
   }
 },{flush:'sync'})
 watch(placeId,id=>{if(id)filteredSelectionNotice.value=false})
@@ -193,7 +200,12 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
       <label class="full-field">Destination source
         <select v-model="source"><option value="discovery">{{ enhanced ? 'Discovered POI' : 'Discovered rest stop' }}</option><option value="custom">Custom coordinates</option></select>
       </label>
-      <div v-if="source === 'discovery' && proximityAvailable && places.length" class="modal-field-note full-field">
+      <div v-if="source === 'discovery' && initial.placeId" class="modal-field-note full-field">
+        <label class="nearby-filter poi-other-filter"><input type="checkbox" v-model="showOtherPlaces"/> Choose another discovered POI</label>
+        <span v-if="clickedPlaceOnly && visiblePlaces.length">Only the POI selected on the map is listed. Enable this option to choose another.</span>
+        <span v-else-if="clickedPlaceOnly">The selected POI is no longer available. Enable this option to choose another or close the dialog and search again.</span>
+      </div>
+      <div v-if="source === 'discovery' && !clickedPlaceOnly && proximityAvailable && places.length" class="modal-field-note full-field">
         <label class="nearby-filter"><input type="checkbox" v-model="nearbyOnly" :disabled="!checkpointId"/> Only show POIs near selected checkpoint</label>
         <span v-if="!checkpointId">Select an existing checkpoint to enable the proximity filter.</span>
         <span v-else-if="proximityActive && !proximityCenter">Checkpoint location unavailable. Uncheck the filter to show all discovered POIs.</span>
@@ -203,7 +215,7 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
         <span v-if="proximityActive && proximityCenter && !visiblePlaces.length">No discovered POIs within this radius. Uncheck the filter or run a new discovery search.</span>
       </div>
       <label v-if="source === 'discovery'" class="full-field">{{ enhanced ? 'Discovered point of interest' : 'Discovered rest stop' }}
-        <select v-model="placeId"><option value="">Select a place</option><option v-for="place in visiblePlaces" :key="place.id" :value="place.id">{{ place.name || 'Unnamed place' }}{{ place.poi ? ' · '+place.poi.types : '' }}{{ proximityActive ? ' · '+formatDistance(nearbyDistances.get(place.id)!,2)+' '+unit+' from checkpoint' : '' }} ({{ place.latitude.toFixed(5) }}, {{ place.longitude.toFixed(5) }})</option></select>
+        <select v-model="placeId" :disabled="clickedPlaceOnly"><option v-if="!clickedPlaceOnly || !placeId" value="">Select a place</option><option v-for="place in visiblePlaces" :key="place.id" :value="place.id">{{ place.name || 'Unnamed place' }}{{ place.poi ? ' · '+place.poi.types : '' }}{{ proximityActive ? ' · '+formatDistance(nearbyDistances.get(place.id)!,2)+' '+unit+' from checkpoint' : '' }} ({{ place.latitude.toFixed(5) }}, {{ place.longitude.toFixed(5) }})</option></select>
       </label>
       <div v-if="source === 'discovery' && !places.length" class="modal-field-note full-field">Use {{ enhanced ? 'Enhanced POI Discovery' : 'Rest stop discovery' }} to find places, then reopen this dialog.</div>
       <div v-if="selectedPoi" class="modal-field-note full-field">

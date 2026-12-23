@@ -1,12 +1,13 @@
 <script setup lang="ts">
   import { createPinnedClockRules } from './services/planning/pinnedClockRules'
-  import { defineAsyncComponent, computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+  import { defineAsyncComponent, computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
   import CheckpointHelp from './components/CheckpointHelp.vue'
   import PoiDiscoveryPanel from './components/PoiDiscoveryPanel.vue'
   import PoiDiscoveryHelp from './components/PoiDiscoveryHelp.vue'
   import { facilityKey, type DiscoveredFacility } from './services/poi/discoveryProjection'
   import { poiMapData } from './services/poi/poiMapPresentation'
   import { enhancedModificationPlaces, enhancedModificationSelection, canModifyAtPoi, buildEnhancedPoiPopup, type EnhancedPopupMode } from './services/poi/poiModification'
+  import { appendPoiInsertionAction, canInsertAtPoi, capturePoiInsertionSelection, type PoiInsertionSelection } from './services/poi/poiInsertionPresentation'
   import { poiRadiusMeters as enhancedPoiRadiusMeters, poiTraditionalRadiusOptions, type CategoryId } from '@endurance-route-planner/shared'
   import * as maplibregl from 'maplibre-gl'
   import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
@@ -29,18 +30,23 @@
   import type { MapModificationSelection, ModificationMode, ModificationDraft } from './services/routeModificationDraft'
   import { mapDestination, type CustomDestination } from './services/customDestinationSelection'
   import { buildRoutePreview, type PreviewVisibility } from './services/routePreview'
+  import { buildPoiInsertionPreview, type PoiInsertionPreview } from './services/poi/poiInsertionPreview'
+  import type { PoiInsertionDraft, PoiInsertionResult } from './services/poi/poiStopInsertion'
   import type { CalculationResult } from './services/routeCalculation'
   import { buildMetadata } from './buildMetadata'
   import { formatElevation, elevationStats, elevationDistances, nearestElevationIndex } from './utils/elevationUnits'
   const HelpPage = defineAsyncComponent(() => import('./components/HelpPage.vue'))
   const AboutDialog = defineAsyncComponent(() => import('./components/AboutDialog.vue'))
   const RouteModificationDialog = defineAsyncComponent(() => import('./components/RouteModificationDialog.vue'))
+  const PoiInsertionDialog = defineAsyncComponent(() => import('./components/PoiInsertionDialog.vue'))
+  const poiInsertion = ref<{selection:PoiInsertionSelection;mode:'traditional'|'enhanced';routeSnapshot:string} | null>(null)
   const AutoComputeDialog = defineAsyncComponent(() => import('./components/AutoComputeDialog.vue'))
   const autoComputeOpen = ref(false)
   const routeModificationOpen = ref(false)
   const routeModificationSelection = ref<MapModificationSelection | null>(null)
   let previewLabels: maplibregl.Marker[] = []
   const routePreview = ref<CalculationResult | null>(null)
+  const poiPreview = shallowRef<PoiInsertionPreview | null>(null)
   const previewVisibility = ref<PreviewVisibility>({ candidate: true, affected: true, markers: true })
   const selectingDestination = ref(false)
   const selectedDestination = ref<CustomDestination | null>(null)
@@ -77,15 +83,25 @@
   }
   function closeRouteModification() { stopDestinationSelection(); routePreview.value = null; routeModificationOpen.value = false; refreshPreview(false) }
   function setRoutePreview(result: CalculationResult | null) { routePreview.value = result; refreshPreview(!!result) }
+  function closePoiInsertion() { poiPreview.value=null; poiInsertion.value=null; refreshPreview(false) }
+  function setPoiPreview(value:PoiInsertionPreview|null) {
+    if(value && (!poiInsertionAvailable.value || !mapReady.value)) { closePoiInsertion(); return }
+    poiPreview.value=value
+    refreshPreview(!!value)
+    if(value) void nextTick().then(()=>{
+      if(poiPreview.value!==value)return
+      mapEl.value?.closest('.map-panel')?.scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start',inline:'nearest'})
+    })
+  }
   function setPreviewVisibility(value: PreviewVisibility) { previewVisibility.value = value; refreshPreview(false) }
   function refreshPreview(fit = false) {
     if (!map || !mapReady.value) return
     const source = map.getSource('route-modification-preview') as GeoJSONSource | undefined
     if (!source) return
     previewLabels.forEach(marker => marker.remove()); previewLabels = []
-    if (!routePreview.value) { source.setData({ type: 'FeatureCollection', features: [] }); return }
+    if (!routePreview.value && !poiPreview.value) { source.setData({ type: 'FeatureCollection', features: [] }); return }
     try {
-      const preview = buildRoutePreview(store.route, routePreview.value, previewVisibility.value)
+      const preview = poiPreview.value ? buildPoiInsertionPreview(store.route, poiPreview.value, previewVisibility.value) : buildRoutePreview(store.route, routePreview.value!, previewVisibility.value)
       source.setData(preview.geojson)
       for (const feature of preview.geojson.features) {
         if (feature.geometry.type !== 'Point' || !('label' in feature.properties)) continue
@@ -99,13 +115,13 @@
         preview.fitPoints.forEach(p => bounds.extend(p))
         map.fitBounds(bounds, { padding: 65, maxZoom: 16, duration: 0 })
       }
-    } catch (e) { console.error('Route preview invalid', e); closeRouteModification(); source.setData({ type: 'FeatureCollection', features: [] }) }
+    } catch (e) { console.error('Route preview invalid', e); if(poiPreview.value)closePoiInsertion();else closeRouteModification(); source.setData({ type: 'FeatureCollection', features: [] }) }
   }
   watch(routePreview, value => { if (!value) refreshPreview(false) })
   let discoveryPopup: maplibregl.Popup | null = null
   function closeDiscoveryPopup() { discoveryPopup?.remove(); discoveryPopup = null }
   function openRouteModification(selection: MapModificationSelection | null = null) {
-    if (routeModificationOpen.value || autoComputeOpen.value) return
+    if (routeModificationOpen.value || poiInsertion.value || autoComputeOpen.value || store.transactionBusy) return
     closeDiscoveryPopup()
     routeModificationSelection.value = selection
     routeModificationOpen.value = true
@@ -117,8 +133,13 @@
     try { await store.applyRouteModification(draft, result); closeRouteModification() }
     catch (e) { store.error = e instanceof Error ? e.message : 'Unable to apply route modification.' }
   }
+  async function applyPoiStop(draft:PoiInsertionDraft,result:PoiInsertionResult) {
+    if(!poiInsertionAvailable.value || !poiPreview.value || JSON.stringify(poiPreview.value)!==JSON.stringify({draft,result})) throw new Error('Preview changed; calculate and preview again.')
+    await store.applyPoiInsertion(draft,result,workspaceAccount?'rwgps:'+workspaceAccount.id:'guest')
+  }
   async function undoModification() {
-    if (routeModificationOpen.value || store.transactionBusy || !store.canUndoModification) return
+    if (poiInsertion.value) return
+    if (routeModificationOpen.value || store.transactionBusy || !store.canUndoModification || autoComputeOpen.value) return
     try { await store.undoRouteModification() }
     catch (e) { store.error = e instanceof Error ? e.message : 'Unable to undo route modification.' }
   }
@@ -253,6 +274,21 @@
   const poiNotice = ref('')
   const poiResults = ref<RestStopCandidate[]>([])
   const modificationPlaces = computed(() => discoveryMode.value === 'enhanced' ? enhancedModificationPlaces(enhancedPlaces.value) : poiResults.value)
+  const poiInsertionAvailable = computed(() => {
+    const captured=poiInsertion.value
+    if(!captured || captured.mode!==discoveryMode.value || captured.routeSnapshot!==JSON.stringify(store.route))return false
+    const current=modificationPlaces.value.find(p=>p.id===captured.selection.id)
+    return !!current && JSON.stringify(capturePoiInsertionSelection(current))===JSON.stringify(captured.selection)
+  })
+  function openPoiInsertion(placeId:string) {
+    if(poiInsertion.value||routeModificationOpen.value||autoComputeOpen.value||store.transactionBusy||selectingDestination.value||routePreview.value)return
+    const place=modificationPlaces.value.find(p=>p.id===placeId)
+    if(!place||!canInsertAtPoi(store.route,place))return
+    const selection=capturePoiInsertionSelection(place)
+    if(!selection)return
+    closeDiscoveryPopup()
+    poiInsertion.value={selection,mode:discoveryMode.value,routeSnapshot:JSON.stringify(store.route)}
+  }
   let enhancedPopupMode: EnhancedPopupMode = 'details'
   const pendingRestStop = ref<{ place: RestStopCandidate; checkpointName: string; differenceKm: number; thresholdKm: number } | null>(null)
   const poiCategoryOptions: { value: RestStopCategory; label: string }[] = [
@@ -1082,8 +1118,9 @@
 
   function showDiscoveryPopup(placeId: string) {
     const place = poiResults.value.find(p => p.id === placeId)
-    if (!map || !place) return
+    if (!map || !place || discoveryMode.value!=='traditional' || poiInsertion.value || routeModificationOpen.value || autoComputeOpen.value || store.transactionBusy || selectingDestination.value || routePreview.value) return
     closeDiscoveryPopup()
+    const routeAtOpen=JSON.stringify(store.route)
     const content = document.createElement('div')
     content.className = 'route-discovery-menu panel'
     const addText = (tag: string, value: string, className: string) => {
@@ -1097,7 +1134,9 @@
     addText('div', `${displayDistance(place.distanceFromRouteKm, 2)} ${unitLabel.value} from route · ${displayDistance(place.distanceAlongRouteKm, 1)} ${unitLabel.value} along route`, 'poi-result-meta')
     if (place.tags.opening_hours) addText('div', `Mapped hours: ${place.tags.opening_hours}`, 'poi-result-meta')
     const canModify = store.route.coordinates.length >= 2 && store.route.checkpoints.some(cp => cp.type !== 'finish')
-    const actions: [ModificationMode, string][] = [['out-and-back', 'Add out and back'], ['reroute', 'Add localized reroute']]
+    const current=()=>discoveryPopup===popup && discoveryMode.value==='traditional' && routeAtOpen===JSON.stringify(store.route) && poiResults.value.includes(place) && !selectingDestination.value && !routePreview.value && !poiInsertion.value && !routeModificationOpen.value && !autoComputeOpen.value && !store.transactionBusy
+    appendPoiInsertionAction(document,content,canInsertAtPoi(store.route,place),()=>{if(current())openPoiInsertion(placeId)})
+    const actions: [ModificationMode, string][] = [['out-and-back', 'Relocate checkpoint — out and back'], ['reroute', 'Relocate checkpoint — localized reroute']]
     for (const [mode, label] of actions) {
       const button = document.createElement('button')
       button.type = 'button'
@@ -1106,13 +1145,15 @@
       button.disabled = !canModify
       button.setAttribute('aria-haspopup', 'dialog')
       button.addEventListener('click', () => {
-        if (poiResults.value.some(p => p.id === placeId)) openRouteModification({ placeId, mode })
+        if (current()) openRouteModification({ placeId, mode })
       })
       content.append(button)
     }
-    if (!canModify) addText('div', 'Add a non-finish checkpoint first.', 'poi-result-meta')
-    discoveryPopup = new maplibregl.Popup({ className: 'route-discovery-popup', closeOnClick: false, maxWidth: '300px', offset: 12 })
+    if (!canModify) addText('div', 'Relocation requires an existing non-finish checkpoint.', 'poi-result-meta')
+    const popup = new maplibregl.Popup({ className: 'route-discovery-popup', closeOnClick: false, maxWidth: '300px', offset: 12 })
       .setLngLat([place.longitude, place.latitude]).setDOMContent(content).addTo(map)
+    discoveryPopup=popup
+    popup.on('close',()=>{if(discoveryPopup===popup)discoveryPopup=null})
   }
   watch(poiResults, closeDiscoveryPopup, { flush: 'sync' })
 
@@ -1177,18 +1218,18 @@
   watch(()=>settings.poiPreferences.showLabels,()=>{clearEnhancedDecorations();syncEnhancedDecorations()})
   function showEnhancedPopup(key: string, focus = false, mode: EnhancedPopupMode = 'details') {
     const place = enhancedPlaces.value.find(p=>facilityKey(p.facility)===key)
-    if (!map || !mapReady.value || !place || discoveryMode.value !== 'enhanced' || selectingDestination.value || routePreview.value || routeModificationOpen.value || autoComputeOpen.value || store.transactionBusy) return
+    if (!map || !mapReady.value || !place || discoveryMode.value !== 'enhanced' || selectingDestination.value || routePreview.value || routeModificationOpen.value || poiInsertion.value || autoComputeOpen.value || store.transactionBusy) return
     closeDiscoveryPopup()
     enhancedPopupMode = mode
     enhancedSelected.value = key
     const revision = enhancedRevision, routeAtOpen = JSON.stringify(store.route)
     const popup = new maplibregl.Popup({className:'route-discovery-popup',closeOnClick:false,maxWidth:'310px',offset:14})
-    const current = () => discoveryPopup===popup && revision===enhancedRevision && routeAtOpen===JSON.stringify(store.route) && discoveryMode.value==='enhanced' && !selectingDestination.value && !routePreview.value && !routeModificationOpen.value && !autoComputeOpen.value && !store.transactionBusy
+    const current = () => discoveryPopup===popup && revision===enhancedRevision && routeAtOpen===JSON.stringify(store.route) && discoveryMode.value==='enhanced' && !selectingDestination.value && !routePreview.value && !routeModificationOpen.value && !poiInsertion.value && !autoComputeOpen.value && !store.transactionBusy
     const content = buildEnhancedPoiPopup(document,place,mode,(km,precision)=>displayDistance(km,precision)+' '+unitLabel.value,enhancedCheckpointScope.value,canModifyAtPoi(store.route),requestedMode=>{
       if (!current()) return
       const selection = enhancedModificationSelection(enhancedPlaces.value,key,requestedMode,store.route)
       if(selection)openRouteModification(selection)
-    },()=>{if(current())showEnhancedPopup(key,false,'details')})
+    },()=>{if(current())showEnhancedPopup(key,false,'details')},{enabled:store.route.coordinates.length>=2,onSelect:()=>{if(current())openPoiInsertion(key)}})
     const position: [number,number] = [...place.facility.position]
     if (focus) map.easeTo({center:position,zoom:Math.max(map.getZoom(),16)})
     discoveryPopup = popup
@@ -1338,7 +1379,7 @@
 
         map.on('click', (e) => {
           if (selectingDestination.value) { pickDestination(e.lngLat.lng, e.lngLat.lat); return }
-          if (!map || routePreview.value || store.route.coordinates.length < 2) return
+          if (!map || routePreview.value || poiInsertion.value || store.route.coordinates.length < 2) return
           if (handleEnhancedHit(e.point,true)) return
           // Clicking a discovered place selects that marker; it must not also add a split.
           const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
@@ -1361,7 +1402,7 @@
         })
         map.on('contextmenu', (e) => {
           if (selectingDestination.value) { e.preventDefault(); e.originalEvent.preventDefault(); return }
-          if (!map || routePreview.value) return
+          if (!map || routePreview.value || poiInsertion.value) return
           if (handleEnhancedHit(e.point,false)) {e.preventDefault();e.originalEvent.preventDefault();return}
           const discovered = map.queryRenderedFeatures(e.point, { layers: ['rest-stop-discovery-circles'] })[0]
           if (!discovered) return
@@ -1377,7 +1418,7 @@
         map.resize()
         map.fitBounds(bounds, { padding: 55, duration: 0 })
         mapReady.value = true
-        refreshPreview(!!routePreview.value)
+        refreshPreview(!!(routePreview.value||poiPreview.value))
         if (pendingRouteFit) fitRoute()
         refreshMap()
         map.once('idle', () => {
@@ -1616,6 +1657,7 @@
   <div v-if="store.transactionBusy" role="status" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#172a3b;color:white;padding:12px;text-align:center">Saving route transaction…</div>
   <div class="app-shell" :inert="store.transactionBusy || undefined">
     <AutoComputeDialog v-if="autoComputeOpen" :route="store.route" :workspace-key="workspaceAccount ? 'rwgps:' + workspaceAccount.id : 'guest'" :apply-plan="store.applyAutoCompute" @close="autoComputeOpen = false" />
+    <PoiInsertionDialog v-if="poiInsertion" :route="store.route" :selection="poiInsertion.selection" :available="poiInsertionAvailable" :format-distance="displayDistance" :unit="unitLabel" :map-ready="mapReady" :apply-stop="applyPoiStop" @preview="setPoiPreview" @visibility="setPreviewVisibility" @close="closePoiInsertion" />
     <RouteModificationDialog v-if="routeModificationOpen" :route="store.route" :places="modificationPlaces" :enhanced="discoveryMode === 'enhanced'" :discovery-radius-km="enhancedPoiRadiusMeters(settings.poiPreferences.radiusId) / 1000" :selection="routeModificationSelection" :format-distance="displayDistance" :unit="unitLabel" @close="closeRouteModification" @preview="setRoutePreview" @visibility="setPreviewVisibility" :map-ready="mapReady" :selecting-destination="selectingDestination" :selected-destination="selectedDestination" @apply="applyModification" @start-selection="startDestinationSelection" @stop-selection="stopDestinationSelection" />
     <div v-if="workspaceUnavailable" role="status" class="workspace-warning">Account identity unavailable. Guest workspace loaded; reload to retry before accessing account routes.</div>
     <div v-if="copyGuestOpen" class="modal-backdrop" @click.self="cancelCopyGuestRoutes" @keydown.esc.stop="cancelCopyGuestRoutes">
@@ -2007,7 +2049,7 @@
             <option value="24h">24-hour</option>
           </select></label
         >
-        <button type="button" class="primary-btn" style="width: 100%; margin-top: 12px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || routeModificationOpen" @click="autoComputeOpen = true">Auto Compute</button>
+        <button type="button" class="primary-btn" style="width: 100%; margin-top: 12px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || routeModificationOpen || !!poiInsertion" @click="autoComputeOpen = true">Auto Compute</button>
         <div class="section-label">IMPORT / LOAD ROUTE</div>
         <div class="import-actions">
           <button type="button" :disabled="uploadingRoute" @click="openFilePicker">
@@ -2069,7 +2111,7 @@
         <div class="sidebar-foot">
           <span>ROUTE GEOMETRY</span><strong>Preserve original roads</strong
           ><small>Relocate an existing checkpoint via a route detour.</small>
-          <button type="button" class="secondary-btn" style="width: 100%; margin-top: 10px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || !store.route.checkpoints.some(cp => cp.type !== 'finish')" @click="openRouteModification()">Modify Route</button>
+          <button type="button" class="secondary-btn" style="width: 100%; margin-top: 10px" aria-haspopup="dialog" :disabled="store.route.coordinates.length < 2 || !!poiInsertion || !store.route.checkpoints.some(cp => cp.type !== 'finish')" @click="openRouteModification()">Modify Route</button>
         </div>
       </aside>
 
@@ -2088,17 +2130,17 @@
               the imported route. The map still shows the original track.</span
             >
           </div>
-          <div class="map-help">{{ selectingDestination ? 'SELECT DESTINATION · Click map to position the marker' : routePreview ? 'TEST PREVIEW · Pan and zoom to inspect' : 'Click route to add a checkpoint · Click a discovered place to modify route' }}</div>
+          <div class="map-help">{{ selectingDestination ? 'SELECT DESTINATION · Click map to position the marker' : (poiPreview || routePreview) ? ((poiPreview?.result.calculation?.providerKind === 'test' || routePreview?.providerKind === 'test') ? 'TEST PREVIEW · Pan and zoom to inspect' : 'ROUTE PREVIEW · Pan and zoom to inspect') : 'Click route to add a checkpoint · Click a discovered place to modify route' }}</div>
         </div>
-        <div id="route-preview-panel" v-show="routePreview || selectingDestination"></div>
-        <div v-if="store.canUndoModification" class="panel route-undo-panel">
-          <button type="button" class="route-undo-btn" :disabled="routeModificationOpen || store.transactionBusy"
+        <div id="route-preview-panel" v-show="routePreview || poiPreview || selectingDestination"></div>
+        <div v-if="store.canUndoModification && store.undoKind === 'geometry'" class="panel route-undo-panel">
+          <button type="button" class="route-undo-btn" :disabled="routeModificationOpen || store.transactionBusy || !!poiInsertion || autoComputeOpen"
             title="Restore the route to its state before the last modification"
             aria-describedby="route-undo-description" @click="undoModification">
             <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />
             </svg>
-            {{ store.undoKind === 'planning' ? 'Undo Auto Compute' : 'Undo route modification' }}
+            Undo route modification
           </button>
           <p id="route-undo-description" class="route-undo-description">Restore the route to its previous state.</p>
         </div>
@@ -2138,6 +2180,17 @@
             </div>
           </div>
           </div>
+        </div>
+        <div v-if="store.canUndoModification && store.undoKind === 'planning'" class="panel route-undo-panel">
+          <button type="button" class="route-undo-btn" :disabled="routeModificationOpen || store.transactionBusy || !!poiInsertion || autoComputeOpen"
+            title="Restore the pacing plan from before Auto Compute"
+            aria-describedby="planning-undo-description" @click="undoModification">
+            <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />
+            </svg>
+            Undo Auto Compute
+          </button>
+          <p id="planning-undo-description" class="route-undo-description">Restore the speeds, stop durations and pacing plan from before Auto Compute.</p>
         </div>
         <div class="table-panel panel">
           <div class="panel-heading checkpoint-table-heading">

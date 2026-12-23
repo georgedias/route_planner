@@ -1,23 +1,23 @@
 /** Execute versioned POI plans with a shared Overpass budget and explicit coverage.
  * Only complete, non-truncated results are cached. No public provider is enabled
- * implicitly: an operator qualifies each endpoint once; the buffered route selects eligible providers.
+ * implicitly: an operator qualifies each endpoint once; each buffered section selects eligible providers.
  */
 import type { PoiFacility, PoiSearchResponseV1 } from '@endurance-route-planner/shared'
 import { createHash } from 'node:crypto'
 import { compilePoiQueries } from './poiOsmQuery'
-import { createPoiRadiusFilter, SEARCH_RADIUS_METERS, POI_SEARCH_LIMITS } from './poiSearchGeometry'
+import { createPoiRadiusFilter, poiPartShape, SEARCH_RADIUS_METERS, POI_SEARCH_LIMITS } from './poiSearchGeometry'
 import { facilityIdentity, mergePoi, normalizePoi } from './poiNormalization'
 import { BoundedResponseError, readBoundedResponse } from './bounded-response'
-import { configuredProviderRegistry, eligiblePoiProviders, validateProviderRegistry, type RegisteredPoiProvider, type PoiProvider } from './poiProviderCoverage'
+import { configuredProviderRegistry, eligiblePoiPartProviders, validateProviderRegistry, type RegisteredPoiProvider, type PoiProvider } from './poiProviderCoverage'
 import { sharedOverpassBudget, type OverpassBudget } from './overpass-budget'
 export { configuredPoiEndpoint } from './poiProviderCoverage'
 
 const ATTRIBUTION='© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)'
 const TRANSIENT=new Set([408,500,502,503,504])
 const CACHE_TTL=300000
-const pause=(ms:number,signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
+const pause=(ms:number,signal:AbortSignal)=>new Promise<void>(resolve=>{
   let t:ReturnType<typeof setTimeout>
-  const abort=()=>{clearTimeout(t);signal.removeEventListener('abort',abort);reject(Error('cancelled-or-deadline'))}
+  const abort=()=>{clearTimeout(t);signal.removeEventListener('abort',abort);resolve()}
   t=setTimeout(()=>{signal.removeEventListener('abort',abort);resolve()},ms)
   signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort()
 })
@@ -70,9 +70,14 @@ export class PoiSearchService {
     if(signal.aborted)return unavailable('cancelled-or-deadline')
     if(plan.status==='unsupported')return unavailable('unsupported-geography')
     if(!this.providers.length)return unavailable('provider-not-qualified')
-    const eligible=eligiblePoiProviders(this.providers,plan)
-    if(!eligible.length)return unavailable('provider-coverage-unavailable')
-    const key=createHash('sha256').update(JSON.stringify([eligible,this.maxDataAgeHours,plan.request])).digest('hex')
+    const eligibleByPart=plan.queries.map(({part})=>eligiblePoiPartProviders(this.providers,plan,part))
+    if(!eligibleByPart.some(providers=>providers.length)){
+      const gaps=plan.queries.map((_,i)=>'partition-'+(i+1))
+      if(plan.omittedPartitions)gaps.push('partitions-omitted:'+plan.omittedPartitions)
+      return result('unavailable',[],0,gaps,plan.omittedPartitions>0,
+        ['provider-coverage-unavailable',...(plan.omittedPartitions?['partition-limit']:[])])
+    }
+    const key=createHash('sha256').update(JSON.stringify([eligibleByPart,this.maxDataAgeHours,plan.request])).digest('hex')
     const cached=()=>{
       const entry=this.cache.get(key)
       if(!entry)return undefined
@@ -86,27 +91,26 @@ export class PoiSearchService {
         if(signal.aborted)return unavailable('cancelled-or-deadline')
         const again=cached();if(again)return again
         const candidates=new Map<string,PoiFacility>(),gaps:string[]=[],diagnostics=new Set<string>()
-        const inRadius=createPoiRadiusFilter(plan.request.shape,SEARCH_RADIUS_METERS[plan.request.radiusId])
         let attempts=0,completed=0,truncated=plan.omittedPartitions>0,received=0,timestamp:string|undefined,allTimestamps=true,unavailableOnly=true
         const available=(p:RegisteredPoiProvider)=>this.now()>=(this.retryAfter.get(p.id)??0)
-        // Preserve the configured priority among eligible endpoints; a cooldown
-        // is advisory if no other qualified endpoint exists.
-        let active=eligible.find(available)??eligible[0]
-        if(active!==eligible[0])diagnostics.add('provider-failover')
-        const attemptedProviders=new Set<string>()
-        const useFallback=()=>{
-          if(signal.aborted)return false
-          const next=eligible.find(p=>p!==active&&!attemptedProviders.has(p.id)&&available(p))
-          if(!next)return false
-          this.retryAfter.set(active.id,this.now()+60000)
-          active=next;diagnostics.add('provider-failover')
-          return true
-        }
         if(plan.omittedPartitions){gaps.push('partitions-omitted:'+plan.omittedPartitions);diagnostics.add('partition-limit')}
         for(let index=0;index<plan.queries.length;index++){
-          const gap='partition-'+(index+1)
+          const gap='partition-'+(index+1),eligible=eligibleByPart[index]
+          if(!eligible.length){gaps.push(gap);diagnostics.add('provider-coverage-unavailable');continue}
+          // Re-select for every section, never carry an endpoint into an area it
+          // cannot cover. Cooldown stays advisory if no healthy alternate exists.
+          let active=eligible.find(available)??eligible[0]
+          if(active!==eligible[0])diagnostics.add('provider-failover')
+          const attemptedProviders=new Set<string>()
+          const markFailure=()=>this.retryAfter.set(active.id,this.now()+60000)
+          const useFallback=()=>{
+            if(signal.aborted)return false
+            const next=eligible.find(p=>p!==active&&!attemptedProviders.has(p.id)&&available(p))
+            if(!next)return false
+            active=next;diagnostics.add('provider-failover')
+            return true
+          }
           let payload:Payload|undefined
-          attemptedProviders.clear()
           for(let retry=0;retry<2;retry++){
             if(signal.aborted){diagnostics.add('cancelled-or-deadline');break}
             if(attempts>=POI_SEARCH_LIMITS.maxAttempts){diagnostics.add('attempt-limit');break}
@@ -136,14 +140,14 @@ export class PoiSearchService {
                 outcome=response.status===429?'provider-rate-limit':'provider-http-error'
                 if(response.status===429){this.budget.coolDown(response.headers.get('retry-after'));diagnostics.add('provider-rate-limit');break}
                 diagnostics.add('provider-http-error')
-                if(retry===0&&TRANSIENT.has(response.status)&&attempts<POI_SEARCH_LIMITS.maxAttempts){useFallback();await pause(this.retryDelayMs,signal);continue}
+                if(TRANSIENT.has(response.status)){markFailure();if(retry===0&&attempts<POI_SEARCH_LIMITS.maxAttempts){useFallback();await pause(this.retryDelayMs,signal);continue}}
                 break
               }
               stage='body'
               const body=await readBoundedResponse(response)
               responseBytes=Buffer.byteLength(body)
               if(mediaKind==='html'&&/<title>\s*OSM3S Response\s*<\/title>/i.test(body)&&/runtime error:\s*open64:\s*2\s+No such file or directory/i.test(body)&&/osm3s_osm_base[^<]*Unix_Socket::/i.test(body)){
-                outcome='provider-database-unavailable';diagnostics.add(outcome)
+                outcome='provider-database-unavailable';diagnostics.add(outcome);markFailure()
                 if(retry===0&&attempts<POI_SEARCH_LIMITS.maxAttempts&&useFallback()){await pause(this.retryDelayMs,signal);continue}
                 break
               }
@@ -158,13 +162,14 @@ export class PoiSearchService {
                 const age=observedTimestamp?this.now()-Date.parse(observedTimestamp):NaN
                 if(!Number.isFinite(age)||age< -300000||age>this.maxDataAgeHours*3600000){
                   outcome=!Number.isFinite(age)||age< -300000?'provider-timestamp-unverified':'provider-data-stale'
-                  diagnostics.add(outcome)
+                  diagnostics.add(outcome);markFailure()
                   if(retry===0&&attempts<POI_SEARCH_LIMITS.maxAttempts&&useFallback()){await pause(this.retryDelayMs,signal);continue}
                   break
                 }
               }
               payload={elements:data.elements,remark:data.remark!==undefined&&data.remark!==null&&data.remark!=='',timestamp:observedTimestamp}
               outcome=payload.remark?'provider-partial':'ok'
+              if(!payload.remark)this.retryAfter.delete(provider)
               break
             }catch(error){
               if(signal.aborted)outcome='cancelled-or-deadline'
@@ -179,7 +184,10 @@ export class PoiSearchService {
               else if(stage==='schema')outcome='provider-invalid-schema'
               else outcome='provider-body-error'
               diagnostics.add(outcome)
-              if(retry===0&&attempts<POI_SEARCH_LIMITS.maxAttempts&&['provider-timeout','provider-transport-error','provider-dns-error','provider-tls-error'].includes(outcome)&&useFallback()){if(!signal.aborted)await pause(this.retryDelayMs,signal);continue}
+              if(['provider-timeout','provider-transport-error','provider-dns-error','provider-tls-error'].includes(outcome)){
+                markFailure()
+                if(retry===0&&attempts<POI_SEARCH_LIMITS.maxAttempts&&useFallback()){if(!signal.aborted)await pause(this.retryDelayMs,signal);continue}
+              }
               break
             }finally{
               try{this.trace({provider,partition:index+1,plannedPartitions:plan.totalPartitions,attempt:attempts,queryBytes:Buffer.byteLength(plan.queries[index].query),elapsedMs:Math.round(performance.now()-started),outcome,httpStatus,mediaKind,responseBytes,osmTimestamp:observedTimestamp,elements:payload?.elements.length})}catch{/* Logging must never affect search results. */}
@@ -187,6 +195,7 @@ export class PoiSearchService {
           }
           if(!payload){gaps.push(gap);continue}
           received++
+          const inRadius=createPoiRadiusFilter(poiPartShape(plan,plan.queries[index].part),SEARCH_RADIUS_METERS[plan.request.radiusId])
           let complete=!payload.remark&&payload.elements.length<=POI_SEARCH_LIMITS.maxResults
           if(payload.remark)diagnostics.add('provider-partial')
           if(payload.elements.length>POI_SEARCH_LIMITS.maxResults){truncated=true;diagnostics.add('result-limit')}

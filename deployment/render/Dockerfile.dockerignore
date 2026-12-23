@@ -10,3 +10,6 @@
 **/backups
 **/*.tsbuildinfo
 deployment/vps
+
+# Never use an untracked local geographic dataset for a clean image build.
+apps/web/public/planning-geography

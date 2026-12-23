@@ -9,13 +9,13 @@ const ts=apiRequire('typescript')
 const {Module,ValidationPipe}=apiRequire('@nestjs/common')
 const {NestFactory}=apiRequire('@nestjs/core')
 const oldLoader=require.extensions['.ts']
-let PoiSearchService,configuredPoiEndpoint,configuredFallback,configuredProviderRegistry,eligiblePoiProviders,compilePoiQueries,OverpassBudget,sharedOverpassBudget,PoiSearchController,RestStopDiscoveryService,RestStopDiscoveryController,createApiRateLimiter
+let PoiSearchService,configuredPoiEndpoint,configuredFallback,configuredProviderRegistry,eligiblePoiProviders,eligiblePoiPartProviders,compilePoiQueries,OverpassBudget,sharedOverpassBudget,PoiSearchController,RestStopDiscoveryService,RestStopDiscoveryController,createApiRateLimiter
 try {
  require.extensions['.ts']=(mod,file)=>mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,experimentalDecorators:true,emitDecoratorMetadata:true}}).outputText,file)
  const load=x=>apiRequire('./src/rest-stop-discovery/'+x+'.ts')
  ;({PoiSearchService,configuredPoiEndpoint}=load('poi-search.service'))
  ;({OverpassBudget,sharedOverpassBudget}=load('overpass-budget'))
- ;({configuredFallback,configuredProviderRegistry,eligiblePoiProviders}=load('poiProviderCoverage'))
+ ;({configuredFallback,configuredProviderRegistry,eligiblePoiProviders,eligiblePoiPartProviders}=load('poiProviderCoverage'))
  ;({compilePoiQueries}=load('poiOsmQuery'))
  ;({PoiSearchController}=load('poi-search.controller'))
  ;({RestStopDiscoveryService}=load('rest-stop-discovery.service'))
@@ -246,8 +246,8 @@ test('POIP-030 dispatcher database error is classified and same partition retrie
  assert.deepEqual(traces.map(t=>t.provider),['primary','fallback','fallback'])
  assert(!JSON.stringify([r,traces]).includes('/opt/osm'))
 })
-test('POIP-031 alternate outside full scope or near buffered boundary is not called',async()=>{
- for(const centers of [[[-96,38],[0,0]],[[-103,38]],[[-102.999,38]]]){
+test('POIP-031 alternate outside a section or near buffered boundary is not called',async()=>{
+ for(const centers of [[[-103,38]],[[-102.999,38]],[[0,0]]]){
   const {service,calls}=setup(()=>databaseError(),{fallback:alternate})
   const r=await service.search(req(centers));assert.equal(r.status,'failed');assert(r.diagnostics.includes('provider-database-unavailable'));assert(calls.every(c=>c.url==='https://fixture.invalid/api/interpreter'))
  }
@@ -338,9 +338,9 @@ test('POIP-040 selected regional endpoint used directly; geographic selection is
  assert.deepEqual(traces.map(t=>t.provider),registry.map(p=>p.id))
  assert(!JSON.stringify(traces).includes('.invalid'))
 })
-test('POIP-041 regional-only registry rejects uncovered or crossing scope without network requests',async()=>{
+test('POIP-041 regional-only registry rejects entirely uncovered scope without network requests',async()=>{
  const {service,calls}=registrySetup(()=>payload(),registry.slice(0,2))
- for(const centers of [[[2.35,48.85]], [kansas[0],coldwater[0]],[[-102.999,38]]]){
+ for(const centers of [[[2.35,48.85]],[[-102.999,38]]]){
   const r=await service.search(req(centers));assert.equal(r.status,'unavailable');assert.deepEqual(r.diagnostics,['provider-coverage-unavailable']);assert.equal(r.coverage.completedPartitions,0)
  }
  assert.equal(calls.length,0)
@@ -369,4 +369,196 @@ test('POIP-044 radius and selected scope determine eligibility; no client provid
  assert.deepEqual(eligiblePoiProviders(parsed,compilePoiQueries(req(near,{radiusId:'mi-500'}))).map(p=>p.id),['world'])
  const {service,calls}=registrySetup(()=>payload())
  await assert.rejects(service.search({...req(kansas),provider:'southeast'}));assert.equal(calls.length,0)
+})
+
+test('POIP-045 independent checkpoint sections use different qualified regional providers without a global provider',async()=>{
+ const {service,calls,traces}=registrySetup(n=>payload([node(n,...(n===1?kansas[0]:coldwater[0]))]),registry.slice(0,2))
+ const request=req([kansas[0],coldwater[0]])
+ const r=await service.search(request)
+ assert.equal(r.status,'complete');assert.equal(r.coverage.completedPartitions,2);assert.deepEqual(r.coverage.gaps,[]);assert.equal(r.candidates.length,2)
+ assert(!r.diagnostics.includes('provider-failover'))
+ assert.deepEqual(calls.map(c=>c.url),registry.slice(0,2).map(p=>p.endpoint))
+ assert.deepEqual(traces.map(t=>[t.provider,t.partition]),[['central',1],['southeast',2]])
+ assert.equal((await service.search(request)).fromCache,true);assert.equal(calls.length,2)
+})
+test('POIP-046 regional-only mixed uncovered scope retains both earlier and later completed sections',async()=>{
+ const {service,calls,traces}=registrySetup(n=>payload([node(n,...(n===1?kansas[0]:coldwater[0]))]),registry.slice(0,2))
+ const request=req([kansas[0],[2.35,48.85],coldwater[0]])
+ const r=await service.search(request)
+ assert.equal(r.status,'partial');assert.equal(r.coverage.plannedPartitions,3);assert.equal(r.coverage.completedPartitions,2);assert.deepEqual(r.coverage.gaps,['partition-2']);assert.equal(r.candidates.length,2)
+ assert(r.diagnostics.includes('provider-coverage-unavailable'));assert.deepEqual(traces.map(t=>t.partition),[1,3])
+ const again=await service.search(request);assert(!again.fromCache);assert.equal(calls.length,4)
+})
+test('POIP-047 corridor sections independently qualify original and simplified geometry; shared boundary deduplicated',async()=>{
+ const providers=[{id:'west',endpoint:'https://west.invalid/api',coverage:[-101,-1,-99.48,1]},{id:'east',endpoint:'https://east.invalid/api',coverage:[-99.52,-1,-98,1]}]
+ const coords=Array.from({length:499},(_,i)=>[-100+i*.002,0])
+ const request=req(undefined,{shape:{kind:'corridor',coordinates:coords}})
+ const plan=compilePoiQueries(request)
+ assert.equal(plan.totalPartitions,2)
+ assert.equal(plan.parts[0].to,plan.parts[1].from)
+ assert.deepEqual(eligiblePoiProviders(providers,plan),[])
+ assert.deepEqual(plan.parts.map(p=>eligiblePoiPartProviders(providers,plan,p).map(x=>x.id)),[['west'],['east']])
+ const boundary=coords[plan.parts[0].to]
+ const {service,calls}=registrySetup(()=>payload([node(9,...boundary)]),providers)
+ const r=await service.search(request);assert.equal(r.status,'complete');assert.equal(r.coverage.completedPartitions,2);assert.equal(r.candidates.length,1)
+ assert.deepEqual(calls.map(c=>c.url),providers.map(p=>p.endpoint))
+})
+test('POIP-048 a section crossing provider rectangles is never sent to a partially covering provider',async()=>{
+ const providers=[{id:'west',endpoint:'https://west.invalid/api',coverage:[-101,-1,-99.5,1]},{id:'east',endpoint:'https://east.invalid/api',coverage:[-99.5,-1,-98,1]}]
+ const request=req(undefined,{shape:{kind:'corridor',coordinates:[[-99.6,0],[-99.4,0]]}})
+ const a=registrySetup(()=>payload(),providers)
+ const r=await a.service.search(request);assert.equal(r.status,'unavailable');assert.deepEqual(r.coverage.gaps,['partition-1']);assert.equal(a.calls.length,0)
+ const b=registrySetup(()=>payload(),[...providers,registry[2]])
+ assert.equal((await b.service.search(request)).status,'complete');assert.deepEqual(b.calls.map(c=>c.url),[registry[2].endpoint])
+})
+test('POIP-049 buffered boundary qualification applies separately to each section and selected radius',async()=>{
+ const near=[-102.98,38]
+ const b=registrySetup(()=>payload())
+ const r=await b.service.search(req([near,coldwater[0]],{radiusId:'mi-500'}))
+ assert.equal(r.status,'complete');assert.deepEqual(b.calls.map(c=>c.url),[registry[2].endpoint,registry[1].endpoint])
+})
+test('POIP-050 regional outage retries identical section on global, then selects next region independently',async()=>{
+ const b=registrySetup(n=>n===1?databaseError():payload())
+ const r=await b.service.search(req([kansas[0],coldwater[0]]))
+ assert.equal(r.status,'complete');assert.equal(r.coverage.completedPartitions,2);assert(r.diagnostics.includes('provider-failover'))
+ assert.deepEqual(b.calls.map(c=>c.url),[registry[0].endpoint,registry[2].endpoint,registry[1].endpoint])
+ assert.equal(b.calls[0].init.body.get('data'),b.calls[1].init.body.get('data'));assert.notEqual(b.calls[1].init.body.get('data'),b.calls[2].init.body.get('data'))
+ assert.deepEqual(b.traces.map(t=>t.partition),[1,1,2])
+})
+test('POIP-051 failed region without a qualified alternate does not suppress unrelated regions',async()=>{
+ const b=registrySetup(n=>n===1?databaseError():payload([node(2,...coldwater[0])]),registry.slice(0,2))
+ const r=await b.service.search(req([kansas[0],coldwater[0]]))
+ assert.equal(r.status,'partial');assert.equal(r.coverage.completedPartitions,1);assert.deepEqual(r.coverage.gaps,['partition-1']);assert.equal(r.candidates.length,1);assert(!r.diagnostics.includes('provider-failover'))
+ assert.deepEqual(b.calls.map(c=>c.url),registry.slice(0,2).map(p=>p.endpoint))
+})
+test('POIP-052 recognized outage without an alternate cools provider for next section that has an alternate',async()=>{
+ const primary={id:'world',endpoint:registry[2].endpoint,coverage:'global'}
+ const b=registrySetup(n=>n===1?databaseError():payload(),[primary,registry[0]])
+ const r=await b.service.search(req([[2.35,48.85],kansas[0]]))
+ assert.equal(r.status,'partial');assert.equal(r.coverage.completedPartitions,1)
+ assert.deepEqual(b.calls.map(c=>c.url),[primary.endpoint,registry[0].endpoint])
+ assert(r.diagnostics.includes('provider-failover'))
+})
+test('POIP-053 a result outside the section that returned it cannot enter via another section geometry',async()=>{
+ const b=registrySetup(n=>n===1?payload([node(99,...coldwater[0]),node(1,...kansas[0])]):databaseError(),registry.slice(0,2))
+ const r=await b.service.search(req([kansas[0],coldwater[0]]))
+ assert.equal(r.status,'partial');assert.deepEqual(r.candidates.map(x=>x.key.elementId),['1']);assert.deepEqual(r.coverage.gaps,['partition-2'])
+})
+test('POIP-054 freshness across providers rejects stale results and retains oldest accepted timestamp',async()=>{
+ const stamp=day=>({osm3s:{timestamp_osm_base:'2026-12-'+day+'T00:00:00Z'}})
+ const b=registrySetup(n=>n===1?payload([node(99,...kansas[0])],stamp('01')):n===2?payload([node(1,...kansas[0])],stamp('18')):payload([node(2,...coldwater[0])],stamp('19')),registry,{now:()=>Date.parse('2026-12-20T00:00:00Z'),maxDataAgeHours:168})
+ const r=await b.service.search(req([kansas[0],coldwater[0]]))
+ assert.equal(r.status,'complete');assert.equal(r.osmTimestamp,'2026-12-18T00:00:00.000Z');assert.deepEqual(r.candidates.map(x=>x.key.elementId),['1','2']);assert(r.diagnostics.includes('provider-data-stale'))
+})
+test('POIP-055 shared 429 cooldown stops subsequent sections including different providers; retains prior results',async()=>{
+ const b=registrySetup(n=>n===1?payload([node(1,...kansas[0])]):new Response('',{status:429}),registry)
+ const r=await b.service.search(req([kansas[0],coldwater[0],[2.35,48.85]]))
+ assert.equal(r.status,'partial');assert.equal(r.coverage.completedPartitions,1);assert.equal(r.candidates.length,1);assert.equal(b.calls.length,2);assert.deepEqual(r.coverage.gaps,['partition-2','partition-3'])
+ assert(r.diagnostics.includes('provider-rate-limit'))
+})
+test('POIP-056 deadline during retry delay retains prior section; external cancel still discards previous data',async()=>{
+ const b=registrySetup(n=>n===1?payload([node(1,...kansas[0])]):databaseError(),registry,{deadlineMs:200,retryDelayMs:1000})
+ const r=await b.service.search(req([kansas[0],coldwater[0]]))
+ assert.equal(r.status,'partial');assert.equal(r.coverage.completedPartitions,1);assert.equal(r.candidates.length,1);assert.deepEqual(r.coverage.gaps,['partition-2']);assert.equal(b.calls.length,2);assert(r.diagnostics.includes('cancelled-or-deadline'))
+ const ac=new AbortController()
+ const c=registrySetup(n=>{if(n===1)return payload([node(1,...kansas[0])]);ac.abort();return databaseError()},registry)
+ const cancelled=await c.service.search(req([kansas[0],coldwater[0]]),ac.signal)
+ assert.equal(cancelled.status,'unavailable');assert.equal(cancelled.candidates.length,0);assert.equal(c.calls.length,2)
+})
+test('POIP-057 all uncovered attempted sections return honest gaps including omitted sections',async()=>{
+ const b=registrySetup(()=>{throw Error('unexpected')},registry.slice(0,2))
+ const r=await b.service.search(req(Array.from({length:5},()=>[2.35,48.85])))
+ assert.equal(r.status,'unavailable');assert.equal(r.coverage.plannedPartitions,5);assert.equal(r.coverage.completedPartitions,0);assert.equal(r.coverage.truncated,true)
+ assert.deepEqual(r.coverage.gaps,['partition-1','partition-2','partition-3','partition-4','partitions-omitted:1']);assert.equal(b.calls.length,0)
+ assert(r.diagnostics.includes('partition-limit'));assert(r.diagnostics.includes('provider-coverage-unavailable'))
+})
+
+const {PLACES,requestFor,assess,run:runWorldwideProbe}=require('./probe-poi-worldwide.cjs')
+const multipleAreas={id:'qualified-areas',endpoint:'https://qualified-areas.invalid/api',coverage:{rectangles:[[-103,36,-94,41],[-89,33,-84,37]]}}
+test('POIP-058 multiple qualified areas are immutable and preserve legacy registry formats',()=>{
+ const parsed=configuredProviderRegistry({ERP_POI_OVERPASS_PROVIDERS:JSON.stringify([multipleAreas,registry[0],registry[2]])})
+ assert.deepEqual(parsed,[multipleAreas,registry[0],registry[2]])
+ assert(Object.isFrozen(parsed[0].coverage));assert(Object.isFrozen(parsed[0].coverage.rectangles));assert(Object.isFrozen(parsed[0].coverage.rectangles[0]))
+ assert.deepEqual(parsed[1].coverage,registry[0].coverage);assert.equal(parsed[2].coverage,'global')
+})
+test('POIP-059 malformed, unqualified, duplicate or oversized multi-area configuration fails closed',()=>{
+ for(const coverage of [{rectangles:[]},{rectangles:[[-103,36,-94,41],[-103,36,-94,41]]},{rectangles:[[-103,36,-94,41]],global:true},{rectangles:[[-103,36,-94,90]]},{rectangles:[[-103,36,-94,'41']]},{rectangles:Array(33).fill([-103,36,-94,41])},{rectangles:'North America'},{name:'North America'},{rectangles:[{coordinates:[-103,36,-94,41]}]}]){
+  assert.throws(()=>configuredProviderRegistry({ERP_POI_OVERPASS_PROVIDERS:JSON.stringify([{...multipleAreas,coverage}])}))
+ }
+ assert.throws(()=>new PoiSearchService({providers:[{...multipleAreas,coverage:{rectangles:Array(1)}}]}))
+ assert.throws(()=>new PoiSearchService({providers:[{...multipleAreas,coverage:{rectangles:[Array(4)]}}]}))
+})
+test('POIP-060 disjoint areas support independent points, never their bounding-box gap',async()=>{
+ const b=registrySetup(()=>payload(),[multipleAreas,registry[2]])
+ const request=req([kansas[0],[-91,38],coldwater[0]])
+ const r=await b.service.search(request)
+ assert.equal(r.status,'complete');assert.equal(r.coverage.completedPartitions,3)
+ assert.deepEqual(b.calls.map(c=>c.url),[multipleAreas.endpoint,registry[2].endpoint,multipleAreas.endpoint])
+ assert(!r.diagnostics.includes('provider-failover'))
+ const noGlobal=registrySetup(()=>payload(),[multipleAreas])
+ const partial=await noGlobal.service.search(request);assert.equal(partial.status,'partial');assert.deepEqual(partial.coverage.gaps,['partition-2']);assert.equal(noGlobal.calls.length,2)
+})
+test('POIP-061 a corridor through a gap cannot use a provider whose disjoint areas cover only its endpoints',async()=>{
+ const request=req(undefined,{shape:{kind:'corridor',coordinates:[kansas[0],coldwater[0]]}})
+ const b=registrySetup(()=>payload(),[multipleAreas,registry[2]])
+ assert.equal((await b.service.search(request)).status,'complete')
+ assert.deepEqual(b.calls.map(c=>c.url),[registry[2].endpoint])
+})
+test('POIP-062 a connected section may span overlapping qualified rectangles if all buffered arcs fit',async()=>{
+ const areas={id:'overlap',endpoint:'https://overlap.invalid/api',coverage:{rectangles:[[-101,-1,-99.4,1],[-99.6,-1,-98,1]]}}
+ const points=Array.from({length:101},(_,i)=>[-100.5+i*.02,0])
+ const request=req(undefined,{shape:{kind:'corridor',coordinates:points}})
+ const b=registrySetup(()=>payload(),[areas,registry[2]])
+ const r=await b.service.search(request)
+ assert.equal(r.status,'complete');assert.deepEqual(b.calls.map(c=>c.url),[areas.endpoint])
+ // A conservative buffer touching outside every rectangle stays ineligible.
+ const near=req([[-101+.001,0]])
+ const c=registrySetup(()=>payload(),[areas,registry[2]])
+ assert.equal((await c.service.search(near)).status,'complete');assert.deepEqual(c.calls.map(x=>x.url),[registry[2].endpoint])
+})
+test('POIP-063 provider-wide cooldown applies across separately qualified areas on same endpoint',async()=>{
+ const b=registrySetup(n=>n===1?databaseError():payload(),[multipleAreas,registry[2]])
+ const r=await b.service.search(req([kansas[0],coldwater[0]]))
+ assert.equal(r.status,'complete');assert.deepEqual(b.calls.map(c=>c.url),[multipleAreas.endpoint,registry[2].endpoint,registry[2].endpoint])
+})
+test('POIP-064 worldwide fixture selection across seven regions, without inferring continental coverage',async()=>{
+ const samples=[
+  ['kansas','north-america',[-98,38,-95,40]],
+  ['london','europe',[-1,51,1,52]],
+  ['tokyo','asia',[139,35,140,36]],
+  ['sydney','oceania',[150,-35,152,-33]],
+  ['sao-paulo','south-america',[-47,-24,-46,-23]],
+  ['nairobi','africa',[36,-2,37,0]],
+  ['guatemala-city','central-america',[-91,14,-90,15]],
+ ]
+ // Fixture rectangles only: no assertion about a real service's area.
+ const worldRegistry=samples.map(([,id,coverage])=>({id,endpoint:'https://'+id+'.invalid/api',coverage})).concat([registry[2]])
+ let clock=0
+ const b=registrySetup(()=>payload(),worldRegistry,{now:()=>clock,budget:new OverpassBudget(()=>clock)})
+ for(const [place,id] of samples){
+  const r=await b.service.search(requestFor(place));assert.equal(r.status,'complete');assert.equal(b.traces.at(-1).provider,id);clock+=60001
+ }
+ // Outside all explicitly qualified test areas, use global only.
+ const r=await b.service.search(requestFor('lisbon'))
+ assert.equal(r.status,'complete');assert.equal(b.traces.at(-1).provider,'world');assert.equal(b.calls.length,8)
+})
+test('POIP-065 worldwide smoke probe issues one loopback request with synthetic geometry and rejects bad arguments',async()=>{
+ const now=Date.parse('2026-12-20T00:00:00Z'),calls=[]
+ const fetcher=async(url,init)=>{
+  calls.push({url,init})
+  return new Response(JSON.stringify({contractVersion:1,catalogVersion:1,status:'complete',candidates:[{key:{provider:'osm',elementType:'node',elementId:'1'},entityIds:['cafe'],position:PLACES.tokyo}],coverage:{plannedPartitions:1,completedPartitions:1,truncated:false,gaps:[]},osmTimestamp:'2026-12-19T00:00:00Z',fromCache:false}))
+ }
+ const r=await runWorldwideProbe('tokyo',{fetcher,now:()=>now})
+ assert.equal(r.outcome,'PASS');assert.equal(r.ageHours,24);assert.equal(calls.length,1);assert.equal(calls[0].url,'http://127.0.0.1:3000/api/v1/pois/search');assert.equal(calls[0].init.redirect,'error')
+ assert.deepEqual(JSON.parse(calls[0].init.body).shape.centers,[PLACES.tokyo]);assert(!JSON.stringify(calls[0]).includes('provider'))
+ await assert.rejects(runWorldwideProbe('unknown',{fetcher}));await assert.rejects(runWorldwideProbe('tokyo',{fetcher,port:0}));await assert.rejects(runWorldwideProbe('tokyo',{fetcher,maxAgeHours:0}));assert.equal(calls.length,1)
+})
+test('POIP-066 smoke evidence must be fresh, complete, positive and uncached; errors are not passes',()=>{
+ const now=Date.parse('2026-12-20T00:00:00Z')
+ const full={contractVersion:1,catalogVersion:1,status:'complete',candidates:[{key:{provider:'osm',elementType:'node',elementId:'1'},entityIds:['cafe'],position:PLACES.tokyo}],coverage:{plannedPartitions:1,completedPartitions:1,truncated:false,gaps:[]},osmTimestamp:'2026-12-19T00:00:00Z',fromCache:false}
+ assert.equal(assess(full,now).outcome,'PASS')
+ for(const patch of [{status:'partial'},{candidates:[]},{osmTimestamp:'2026-12-01T00:00:00Z'},{osmTimestamp:'2026-12-21T00:00:00Z'},{osmTimestamp:null},{fromCache:true},{coverage:{...full.coverage,gaps:['partition-1']}}]){
+  assert.equal(assess({...full,...patch},now).outcome,'INCONCLUSIVE')
+ }
+ assert.throws(()=>assess({...full,coverage:{...full.coverage,plannedPartitions:2}},now));assert.throws(()=>assess({...full,candidates:[{}]},now))
 })

@@ -42,7 +42,7 @@ See [Frontend documentation](apps/web/README.md) and [API documentation](apps/ap
 
 ## Requirements and installation
 
-- Node.js 20.19+ or 22.12+ (use a supported Node.js release).
+- Node.js 22.22.2+ (22.x), 24.15.0+ (24.x), or 26.0.0+ for development and automated testing. Use a supported Node.js release.
 - npm 10+.
 - Docker Desktop or Docker Engine only for the optional local database.
 
@@ -210,7 +210,7 @@ Vite values are embedded at build time; rebuild when changing production values.
 
 ## Automated testing
 
-Run commands from the repository root after `npm install`. Use Node.js 22.12+ (or a newer supported release) for the coverage filtering options. The automated Ride with GPS suites use controlled provider responses and do not require live OAuth credentials, a running ERP API or a database. The HTTP suite starts its own local test server.
+Run commands from the repository root after `npm install`. Use a supported Node.js version meeting the requirements above when running automated tests and coverage commands. The automated Ride with GPS suites use controlled provider responses and do not require live OAuth credentials, a running ERP API or a database. The HTTP suite starts its own local test server.
 
 ```sh
 npm test

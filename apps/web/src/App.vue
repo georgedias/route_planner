@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { observeMapContainer } from './services/observeMapContainer'
   import { createPinnedClockRules } from './services/planning/pinnedClockRules'
   import { defineAsyncComponent, computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
   import CheckpointHelp from './components/CheckpointHelp.vue'
@@ -1667,11 +1668,25 @@
       else refreshMap()
     })
   })
+  // Track the map container rather than the window alone. Grid breakpoints,
+  // orientation changes and a previously hidden workspace can resize it.
+  // Preserve the current camera; fitting is still an explicit route action.
+  let stopMapContainerObserver: (() => void) | undefined
   onMounted(() => {
     initMap()
+    if (mapEl.value) {
+      stopMapContainerObserver = observeMapContainer(mapEl.value, () => {
+        if (!map) return
+        map.resize()
+        if (mapReady.value && pendingRouteFit) fitRoute()
+      })
+    }
     if (new URLSearchParams(window.location.search).has('rwgps')) void openRideWithGps()
   })
-  onBeforeUnmount(() => { enhancedRevision++; clearEnhancedDecorations(); stopDestinationSelection(); closeDiscoveryPopup(); previewLabels.forEach(marker => marker.remove()); map?.remove() })
+  onBeforeUnmount(() => {
+    stopMapContainerObserver?.()
+    enhancedRevision++; clearEnhancedDecorations(); stopDestinationSelection(); closeDiscoveryPopup(); previewLabels.forEach(marker => marker.remove()); map?.remove()
+  })
 </script>
 
 <template>

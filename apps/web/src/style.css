@@ -117,7 +117,7 @@ select {
 }
 .workspace {
   display: grid;
-  grid-template-columns: 290px minmax(450px, 1fr) 275px;
+  grid-template-columns: 290px minmax(0, 1fr) 275px;
   gap: 12px;
   padding: 13px;
   max-width: 1800px;
@@ -177,7 +177,7 @@ select {
 }
 .two-fields {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 9px;
 }
 .input-suffix {
@@ -294,6 +294,24 @@ select {
 .dot.finish {
   background: #38c987;
 }
+.checkpoint-list-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  padding: 9px 10px;
+  margin-bottom: 7px;
+  border: 1px solid #2b4057;
+  border-radius: 7px;
+  background: #1c2d40;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.checkpoint-list-toggle:hover { border-color: #42a7f5; }
+.checkpoint-list-toggle:focus-visible { outline: 2px solid #51b8ff; outline-offset: 2px; }
 .checkpoint-list {
   display: flex;
   flex-direction: column;
@@ -402,14 +420,26 @@ select {
   font-size: 10px;
   color: #8297ab;
 }
+/* Isolate intrinsic widths: a wide checkpoint table must scroll inside its
+   panel, not expand the shared track and cover the Route Summary. */
+.workspace > *,
+.center-column > *,
+.right-column > * {
+  min-width: 0;
+  max-width: 100%;
+}
 .center-column {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
 .map-panel {
   height: 480px;
+  width: 100%;
+  min-width: 0;
   position: relative;
+  isolation: isolate;
   overflow: hidden;
 }
 .map-canvas {
@@ -467,6 +497,8 @@ select {
 .map-help {
   bottom: 14px;
   left: 14px;
+  max-width: calc(100% - 28px);
+  overflow-wrap: anywhere;
   color: #9cb5ca;
 }
 .elevation-panel,
@@ -512,6 +544,8 @@ select {
   font-size: 11px;
 }
 .table-scroll {
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
 }
 table {
@@ -555,7 +589,9 @@ td:first-child {
 }
 .right-column {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
 }
 .summary-panel .panel-heading,
 .poi-panel .panel-heading {
@@ -563,7 +599,7 @@ td:first-child {
 }
 .metric-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .metric {
   padding: 13px 7px;
@@ -585,7 +621,7 @@ td:first-child {
   display: block;
   font-size: 20px;
   color: #f1f6fc;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .metric strong small {
   font-size: 11px;
@@ -787,13 +823,13 @@ td:first-child {
   font-size: 9px !important;
   opacity: 0.85;
 }
-@media (max-width: 1150px) {
+@media (max-width: 1280px) {
   .workspace {
-    grid-template-columns: 260px minmax(380px, 1fr);
+    grid-template-columns: 260px minmax(0, 1fr);
   }
   .right-column {
     grid-column: 1/-1;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .sidebar {
     min-height: 0;
@@ -801,11 +837,16 @@ td:first-child {
   .topbar {
     gap: 15px;
   }
+  .topbar nav {
+    min-width: 0;
+    overflow-x: auto;
+  }
   .topbar nav a {
     padding: 0 10px;
+    flex-shrink: 0;
   }
 }
-@media (max-width: 760px) {
+@media (max-width: 900px), (max-width: 1100px) and (orientation: portrait) {
   .topbar {
     height: auto;
     min-height: 60px;
@@ -850,7 +891,7 @@ td:first-child {
   .right-column {
     order: 3;
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .map-panel {
     height: 360px;
@@ -870,7 +911,7 @@ td:first-child {
   .footer-actions {
     width: 100%;
     display: grid;
-    grid-template-columns: 1fr 1fr 1.2fr;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .footer-actions button {
     padding: 9px 5px;
@@ -953,6 +994,9 @@ td:first-child {
 .checkpoint-modal {
   width: min(620px, 100%);
   max-height: min(88vh, 760px);
+  max-height: min(88dvh, 760px);
+  max-width: 100%;
+  min-width: 0;
   overflow: auto;
   padding: 24px;
   background: linear-gradient(145deg, #1b2d40, #101d2b);
@@ -969,6 +1013,7 @@ td:first-child {
 .modal-heading .section-label {
   margin: 0 0 7px;
 }
+.modal-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .modal-heading h2 {
   font-size: 21px;
   margin: 0;
@@ -991,9 +1036,10 @@ td:first-child {
 }
 .modal-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
+.modal-grid > * { min-width: 0; }
 .modal-grid label {
   display: block;
   color: #afc1d2;
@@ -1031,6 +1077,7 @@ td:first-child {
 }
 .modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 9px;
   margin-top: 23px;
@@ -1355,4 +1402,30 @@ td:first-child {
 }
 @media (prefers-reduced-motion: reduce) {
   .route-undo-btn { animation: none; }
+}
+
+/* POI decorations are read-only and pointer-transparent; circles own hit testing. */
+.enhanced-map-decoration { width: 0; height: 0; pointer-events: none; }
+.enhanced-map-glyph { position: absolute; top: 0; left: 0; transform: translate(-50%,-50%); font: 700 11px Arial,sans-serif; color: white; white-space: nowrap; pointer-events: none; }
+.enhanced-map-label { position: absolute; top: 13px; left: 0; transform: translateX(-50%); font: 600 11px Arial,sans-serif; color: white; background: #142334e6; padding: 2px 5px; border-radius: 3px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.route-discovery-menu { overflow-wrap: anywhere; }
+.route-discovery-menu a { color: #8dc9ff; text-decoration: underline; }
+
+/* Keep native controls and long content inside compact planner panels. */
+.sidebar .two-fields > label,
+.sidebar input,
+.sidebar select,
+.poi-panel select,
+.checkpoint-modal input,
+.checkpoint-modal select {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 900px), (max-width: 1100px) and (orientation: portrait) {
+  .checkpoint-table-heading { flex-wrap: wrap; }
+  .footer-actions button { min-width: 0; overflow-wrap: anywhere; }
+}
+@media (max-width: 480px) {
+  .footer-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .app-shell { padding-bottom: 150px; }
 }

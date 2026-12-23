@@ -18,7 +18,7 @@ export function createApiRateLimiter() {
     const path = req.path.toLowerCase().replace(/\/$/, '')
     const prefix = '/api/v1/integrations/ridewithgps/'
     const suffix = path.startsWith(prefix) ? path.slice(prefix.length) : ''
-    const category = /^routes\/[^/]+$/.test(suffix) ? 'route' : path.startsWith('/api/v1/rest-stops') ? 'rest' : path.startsWith('/api/v1/routing/') ? 'routing' : suffix
+    const category = /^routes\/[^/]+$/.test(suffix) ? 'route' : (path.startsWith('/api/v1/rest-stops') || path.startsWith('/api/v1/pois/')) ? 'rest' : path.startsWith('/api/v1/routing/') ? 'routing' : suffix
     if (!Object.hasOwn(limits, category)) return next()
     const minute = Math.floor(Date.now()/60000)
     if (minute !== lastMinute) { buckets.clear(); global.clear(); rejected.clear(); lastMinute = minute }

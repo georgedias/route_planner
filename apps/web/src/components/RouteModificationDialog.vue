@@ -6,9 +6,11 @@ import { reconciliationDistanceSummary } from '../services/routeReconciliationSu
 import { reconcileRouteModification } from '../services/routeReconciliation'
 import type { PreviewVisibility } from '../services/routePreview'
 import type { RoutePlan } from '../types/route'
-import { validateModificationDraft, initializeModificationDraft, type MapModificationSelection, type ModificationMode, type ModificationDraft } from '../services/routeModificationDraft'
+import { validateModificationDraft, initializeModificationDraft, type MapModificationSelection, type ModificationMode, type ModificationDraft, type ModificationPlace } from '../services/routeModificationDraft'
 
-import { closestEligibleCheckpoint, selectAnchorCandidates, validateAnchorSelection, type RouteAnchor } from '../services/routeAnchors'
+import { recommendModificationCheckpoint } from '../services/poi/poiModification'
+import { checkpointProximityCenter, checkpointNearbyPlaces } from '../services/poi/checkpointProximity'
+import { selectAnchorCandidates, validateAnchorSelection, type RouteAnchor } from '../services/routeAnchors'
 
 import { calculateRouteModification, deterministicTestProvider, type CalculationResult } from '../services/routeCalculation'
 
@@ -27,8 +29,7 @@ onMounted(async () => {
   } catch { routingStatus.value = 'Production routing unavailable. Test geometry cannot be applied.' }
 })
 onBeforeUnmount(() => statusController.abort())
-interface Place { id: string; name: string | null; longitude: number; latitude: number }
-const props = defineProps<{ route: RoutePlan; places: Place[]; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null; mapReady: boolean; selectingDestination: boolean; selectedDestination: CustomDestination | null }>()
+const props = defineProps<{ route: RoutePlan; places: readonly ModificationPlace[]; enhanced?: boolean; discoveryRadiusKm?: number; formatDistance: (km: number, digits?: number) => string; unit: string; selection?: MapModificationSelection | null; mapReady: boolean; selectingDestination: boolean; selectedDestination: CustomDestination | null }>()
 const emit = defineEmits<{ close: []; preview: [result: CalculationResult | null]; visibility: [value: PreviewVisibility]; startSelection: []; stopSelection: []; apply: [draft: ModificationDraft, result: CalculationResult] }>()
 const previewing = ref(false)
 function startSelection() {
@@ -75,7 +76,7 @@ const dialog = ref<HTMLDialogElement | null>(null)
 const initial = initializeModificationDraft(props.places, props.selection)
 const mode = ref<ModificationMode>(initial.mode)
 const initialPlace = props.places.find(p => p.id === initial.placeId)
-const recommendedCheckpoint = initialPlace ? closestEligibleCheckpoint(props.route, initialPlace, initial.mode) : ''
+const recommendedCheckpoint = initialPlace ? recommendModificationCheckpoint(props.route, initialPlace, initial.mode) : ''
 const checkpointId = ref(recommendedCheckpoint)
 const advanced = ref(false)
 const source = ref<'discovery' | 'custom'>(initial.source)
@@ -83,12 +84,38 @@ const placeId = ref(initial.placeId)
 const latitude = ref('')
 const longitude = ref('')
 const checkpoints = computed(() => props.route.checkpoints.filter(cp => cp.type !== 'finish'))
+// Map-driven relocation starts with only the clicked facility. The rider may
+// explicitly expand the choices; manual relocation retains its nearby filter.
+const showOtherPlaces = ref(false)
+const clickedPlaceOnly = computed(()=>!!initial.placeId && !showOtherPlaces.value)
+const nearbyOnly = ref(!initial.placeId)
+const proximityAvailable = computed(()=>!!props.enhanced && Number.isFinite(props.discoveryRadiusKm) && props.discoveryRadiusKm! > 0)
+const proximityCenter = computed(()=>proximityAvailable.value && checkpointId.value ? checkpointProximityCenter(props.route,checkpointId.value) : null)
+const proximityActive = computed(()=>!clickedPlaceOnly.value && proximityAvailable.value && nearbyOnly.value && !!checkpointId.value)
+const nearbyPlaces = computed(()=>proximityActive.value ? checkpointNearbyPlaces(props.places,proximityCenter.value,props.discoveryRadiusKm!) : [])
+const visiblePlaces = computed(()=>clickedPlaceOnly.value ? props.places.filter(p=>p.id===initial.placeId) : proximityActive.value ? nearbyPlaces.value.map(entry=>entry.place) : props.places)
+const nearbyDistances = computed(()=>new Map(nearbyPlaces.value.map(entry=>[entry.place.id,entry.distanceKm])))
+const filteredSelectionNotice = ref(false)
+watch([visiblePlaces,source],([places])=>{
+  if(source.value==='discovery' && placeId.value && !places.some(p=>p.id===placeId.value)){
+    filteredSelectionNotice.value=proximityActive.value && props.places.some(p=>p.id===placeId.value)
+    placeId.value=''
+  }
+},{flush:'sync'})
+watch(showOtherPlaces,expanded=>{
+  if(!expanded && initial.placeId){
+    placeId.value=props.places.some(p=>p.id===initial.placeId)?initial.placeId:''
+  }
+},{flush:'sync'})
+watch(placeId,id=>{if(id)filteredSelectionNotice.value=false})
+watch(proximityActive,active=>{if(!active)filteredSelectionNotice.value=false})
 const initialRoute = JSON.stringify(props.route)
 const destination = computed(() => {
-  if (source.value === 'discovery') return props.places.find(p => p.id === placeId.value) ?? null
+  if (source.value === 'discovery') return visiblePlaces.value.find(p => p.id === placeId.value) ?? null
   if (!latitude.value.trim() || !longitude.value.trim()) return null
   return { latitude: Number(latitude.value), longitude: Number(longitude.value) }
 })
+const selectedPoi = computed(() => source.value==='discovery' ? visiblePlaces.value.find(p=>p.id===placeId.value)?.poi : undefined)
 const error = computed(() => JSON.stringify(props.route) !== initialRoute ? 'The active route changed. Close and reopen this dialog.' : validateModificationDraft(props.route, { mode: mode.value, checkpointId: checkpointId.value, destination: destination.value }))
 const anchorResult = computed(() => {
   if (error.value) return { candidates: null, error: null }
@@ -168,15 +195,36 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
     <div class="modal-grid">
       <label class="full-field">Existing checkpoint
         <select v-model="checkpointId" autofocus><option value="">Select checkpoint</option><option v-for="cp in checkpoints" :key="cp.id" :value="cp.id">{{ cp.name }} ({{ formatDistance(cp.distanceKm, 2) }} {{ unit }})</option></select>
-        <span v-if="recommendedCheckpoint && checkpointId === recommendedCheckpoint" class="recommendation-note">Closest eligible checkpoint recommended for the original map selection.</span>
+        <span v-if="recommendedCheckpoint && checkpointId === recommendedCheckpoint" class="recommendation-note">{{ initialPlace?.poi ? 'Eligible checkpoint nearest the discovered route occurrence recommended. Confirm the intended checkpoint.' : 'Closest eligible checkpoint recommended for the original map selection.' }}</span>
       </label>
       <label class="full-field">Destination source
-        <select v-model="source"><option value="discovery">Discovered rest stop</option><option value="custom">Custom coordinates</option></select>
+        <select v-model="source"><option value="discovery">{{ enhanced ? 'Discovered POI' : 'Discovered rest stop' }}</option><option value="custom">Custom coordinates</option></select>
       </label>
-      <label v-if="source === 'discovery'" class="full-field">Discovered rest stop
-        <select v-model="placeId"><option value="">Select a place</option><option v-for="place in places" :key="place.id" :value="place.id">{{ place.name || 'Unnamed place' }} ({{ place.latitude.toFixed(5) }}, {{ place.longitude.toFixed(5) }})</option></select>
+      <div v-if="source === 'discovery' && initial.placeId" class="modal-field-note full-field">
+        <label class="nearby-filter poi-other-filter"><input type="checkbox" v-model="showOtherPlaces"/> Choose another discovered POI</label>
+        <span v-if="clickedPlaceOnly && visiblePlaces.length">Only the POI selected on the map is listed. Enable this option to choose another.</span>
+        <span v-else-if="clickedPlaceOnly">The selected POI is no longer available. Enable this option to choose another or close the dialog and search again.</span>
+      </div>
+      <div v-if="source === 'discovery' && !clickedPlaceOnly && proximityAvailable && places.length" class="modal-field-note full-field">
+        <label class="nearby-filter"><input type="checkbox" v-model="nearbyOnly" :disabled="!checkpointId"/> Only show POIs near selected checkpoint</label>
+        <span v-if="!checkpointId">Select an existing checkpoint to enable the proximity filter.</span>
+        <span v-else-if="proximityActive && !proximityCenter">Checkpoint location unavailable. Uncheck the filter to show all discovered POIs.</span>
+        <span v-else-if="proximityActive">{{ visiblePlaces.length }} of {{ places.length }} discovered POIs within {{ formatDistance(discoveryRadiusKm!,2) }} {{ unit }} of the selected checkpoint, sorted nearest first. Geographic distance, not riding distance.</span>
+        <span v-else>Showing all {{ places.length }} discovered POIs. Check to limit choices to {{ formatDistance(discoveryRadiusKm!,2) }} {{ unit }}.</span>
+        <span v-if="filteredSelectionNotice && proximityActive" role="status">Previous destination is outside the available nearby results. Select a different POI or uncheck the filter.</span>
+        <span v-if="proximityActive && proximityCenter && !visiblePlaces.length">No discovered POIs within this radius. Uncheck the filter or run a new discovery search.</span>
+      </div>
+      <label v-if="source === 'discovery'" class="full-field">{{ enhanced ? 'Discovered point of interest' : 'Discovered rest stop' }}
+        <select v-model="placeId" :disabled="clickedPlaceOnly"><option v-if="!clickedPlaceOnly || !placeId" value="">Select a place</option><option v-for="place in visiblePlaces" :key="place.id" :value="place.id">{{ place.name || 'Unnamed place' }}{{ place.poi ? ' · '+place.poi.types : '' }}{{ proximityActive ? ' · '+formatDistance(nearbyDistances.get(place.id)!,2)+' '+unit+' from checkpoint' : '' }} ({{ place.latitude.toFixed(5) }}, {{ place.longitude.toFixed(5) }})</option></select>
       </label>
-      <div v-if="source === 'discovery' && !places.length" class="modal-field-note full-field">Use Rest stop discovery to find places, then reopen this dialog.</div>
+      <div v-if="source === 'discovery' && !places.length" class="modal-field-note full-field">Use {{ enhanced ? 'Enhanced POI Discovery' : 'Rest stop discovery' }} to find places, then reopen this dialog.</div>
+      <div v-if="selectedPoi" class="modal-field-note full-field">
+        <strong>Mapped facility destination</strong>
+        <div v-if="selectedPoi.occurrenceDistancesKm.length">Route occurrence{{ selectedPoi.occurrenceDistancesKm.length===1?'':'s' }}: {{ selectedPoi.occurrenceDistancesKm.map(km=>formatDistance(km,2)+' '+unit).join(' · ') }}</div>
+        <div v-if="selectedPoi.occurrenceDistancesKm.length!==1">Select the intended existing checkpoint and review the route anchors. No occurrence is automatically chosen.</div>
+        <div v-for="warning in selectedPoi.warnings" :key="warning">{{ warning }}</div>
+        <div>Mapped positions do not establish cycling access or riding distance. Review the calculated route before applying.</div>
+      </div>
       <template v-if="source === 'custom'">
         <label>Latitude<input v-model="latitude" inputmode="decimal" placeholder="-90 to 90" /></label>
         <label>Longitude<input v-model="longitude" inputmode="decimal" placeholder="-180 to 180" /></label>
@@ -297,6 +345,8 @@ onMounted(() => { window.addEventListener('keydown', selectionEscape); dialog.va
 .route-modification-dialog { margin: auto; color: inherit; color: #e8eef6; width: min(620px, calc(100% - 32px)); }
 .route-modification-dialog::backdrop { background: #050b13c9; backdrop-filter: blur(5px); }
 .full-field { grid-column: 1 / -1; min-width: 0; }
+.nearby-filter { display: flex; gap: 8px; align-items: center; font-weight: 600; cursor: pointer; }
+.nearby-filter input[type="checkbox"] { width: auto; flex: none; }
 .select-on-map-btn { display: block; width: 100%; box-sizing: border-box; text-align: center; }
 .modal-close { flex: 0 0 34px; }
 .draft-status { margin-top: 16px; }

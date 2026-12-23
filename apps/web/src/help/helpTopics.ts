@@ -189,6 +189,12 @@ export const helpTopics: HelpTopic[] = [
         "items": [
           "Use the Edit control in the checkpoint list or table to change a checkpoint's name, type, distance, segment speed, and stop duration where applicable. The Finish distance follows the target distance. Checkpoint rows are ordered by their distance along the plan."
         ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "The individual checkpoint cards are collapsed by default. Select Show checkpoint list to edit or delete individual checkpoints; Finish cannot be deleted. The Add controls remain available and the expanded/collapsed preference is remembered."
+        ]
       }
     ]
   },
@@ -213,6 +219,104 @@ export const helpTopics: HelpTopic[] = [
           "Riding average reflects moving time. Elapsed average includes planned stop time.",
           "Estimated arrival and departure times use the ride start date/time, segment speeds, and planned checkpoint stops. Finish has an arrival time only.",
           "Choose a 12-hour or 24-hour clock display. Route distance and speed values are displayed using the selected miles or kilometres setting."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "help-auto-compute",
+    "title": "Auto Compute: pacing and time objectives",
+    "category": "Ride planning",
+    "keywords": [
+      "optimization",
+      "balanced",
+      "speed only",
+      "rest only",
+      "assess",
+      "buffer",
+      "constraints",
+      "nighttime",
+      "sunrise",
+      "sunset",
+      "elevation",
+      "locks",
+      "waiting"
+    ],
+    "summary": "Evaluate the full GPS route against your time limit and desired finish buffer. Configure pacing, nighttime and checkpoint constraints, then compare the proposed plan before applying.",
+    "blocks": [
+      {
+        "kind": "p",
+        "items": [
+          "Auto Compute evaluates the full imported or modified GPS track, not an independently configured target distance. Review any mismatch before computing. Changing the target distance alone does not modify the track."
+        ]
+      },
+      {
+        "kind": "h3",
+        "items": [
+          "Choose a strategy"
+        ]
+      },
+      {
+        "kind": "ul",
+        "items": [
+          "Balanced speed and rest adjusts both while minimizing deviations from preferences.",
+          "Speed only adjusts moving speeds and retains existing stop durations.",
+          "Rest only adjusts eligible stops and retains existing nominal speeds.",
+          "Assess existing plan evaluates the current plan without applying changes."
+        ]
+      },
+      {
+        "kind": "h3",
+        "items": [
+          "Configure constraints"
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Minimum, preferred and maximum moving speeds apply to riding segments. Rest limits apply to each eligible rest stop or aid station individually. Split and Finish stop durations are fixed. Eligible adjustable rests are allocated proportionally to preferred durations by default. Locks preserve the specified values; conflicting bounds must be corrected."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "The start date and time come from Route configuration. The default start zone is the device time zone; use the route start location or choose the correct zone for the ride. Resolve ambiguous DST times explicitly. Automatic sunset/sunrise is the default; fixed local night times or disabled nighttime limits are optional. Night speed limits apply during nighttime riding, including transitions along the route. The pinned geographic and clock data are separate from the map provider."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Elevation-aware pacing adjusts preferred moving speed using local terrain grades and configured factors. Hard speed limits still apply. Minimum coverage is the fraction of distance with usable elevation data; missing spans are not interpolated. Insufficient coverage can block computation."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Select each checkpoint in turn and configure only the locks, latest arrival, earliest departure or latest departure constraints you need. Waiting is separate from rest and only allowed under modeled constraints."
+        ]
+      },
+      {
+        "kind": "h3",
+        "items": [
+          "Validate and calculate"
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Select Validate configuration and review the warnings. Calculate runs a bounded search in a background worker and does not change the active route. Compare actual distance, moving, stopped and waiting time, estimated completion, remaining time and desired finish buffer. A time limit can be met while the desired buffer is missed."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "The lower bound is a time no modeled schedule can beat; a verified upper bound is a schedule ERP found, not necessarily the fastest possible. If feasibility is not established, ERP has not verified a candidate meeting the objectives; it has not proven impossibility. A timed-out, stale, unverified, assess-only or objective-missing result cannot be applied."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Select Apply only for a verified plan meeting both objectives. Confirm switching to per-segment speed mode if prompted. Use My Routes to update a saved library copy. Undo Auto Compute above Checkpoint details restores the previous pacing plan once during the session; later edits or reload can invalidate it."
         ]
       }
     ]
@@ -243,6 +347,12 @@ export const helpTopics: HelpTopic[] = [
         "kind": "p",
         "items": [
           "For best results, use a route file that contains track points and, when available, elevation data."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "GPX preserves supported checkpoint speeds, stop durations and route settings, not the full Auto Compute constraints or verified applied schedule. Use My Routes for saved route-specific Auto Compute configuration."
         ]
       }
     ]
@@ -324,7 +434,7 @@ export const helpTopics: HelpTopic[] = [
   },
   {
     "id": "help-discovery",
-    "title": "Rest Stop Discovery",
+    "title": "Point of interest discovery",
     "category": "Route management",
     "keywords": [
       "overpass",
@@ -332,29 +442,122 @@ export const helpTopics: HelpTopic[] = [
       "amenities",
       "water",
       "fuel",
-      "cafe"
+      "cafe",
+      "traditional rest stops",
+      "enhanced poi",
+      "radius",
+      "preset",
+      "coverage",
+      "partial",
+      "fallback",
+      "discovered place"
     ],
-    "summary": "With the API available, search along the route for convenience stores and supermarkets, fuel stations, cafés and restaurants, public toilets, and drinking-water points.",
+    "summary": "Find potential resupply, medical, accommodation, cycling, transport and general services near the route. Choose Traditional Rest Stops or Enhanced POI Discovery.",
     "blocks": [
       {
         "kind": "p",
         "items": [
-          "With the API available, search along the route for convenience stores and supermarkets, fuel stations, cafés and restaurants, public toilets, and drinking-water points."
+          "Find potential resupply, medical, accommodation, cycling, transport and general services near the route. Choose Traditional Rest Stops or Enhanced POI Discovery."
+        ]
+      },
+      {
+        "kind": "h3",
+        "items": [
+          "Traditional Rest Stops"
         ]
       },
       {
         "kind": "ol",
         "items": [
-          "Select the desired categories and search radius (500 m, 1 km, 2 km, or 5 km).",
-          "Run the search and review results on the map and in the discovery panel.",
-          "Select a result to add it as a Rest Stop or use Modify Route to relocate an existing checkpoint. Its name and approximate distance along the route are prefilled. Review the speed and stop duration before saving.",
-          "If a proximity warning appears, use the same cancellation, location editing, or replacement options described above."
+          "Choose Traditional Rest Stops, categories and a radius of 0.50, 1.00, 2.00 or 5.00 km; in miles these are 0.31, 0.62, 1.24 or 3.11 mi.",
+          "Select Find places along route; ERP samples the entire route.",
+          "Review results on the map. Use the explicit checkpoint or route modification actions to plan a stop."
+        ]
+      },
+      {
+        "kind": "h3",
+        "items": [
+          "Enhanced POI Discovery"
+        ]
+      },
+      {
+        "kind": "ul",
+        "items": [
+          "Choose a preset (Traditional Rest Stops, Endurance Cycling, Bikepacking, Emergency and Safety, Public Transportation, All Entities or Custom Selection) or select individual facility types across six categories. The enhanced Traditional preset includes discount, general and grocery stores as well as convenience stores, supermarkets, fuel and drinking water.",
+          "Select the radius (0.25, 0.50, 1.00, 2.00 or 5.00 mi, or equivalent kilometres). Restoring defaults retains the legacy 1 km physical radius. Changing units does not change the radius.",
+          "Choose Entire route, Between checkpoints or Around selected checkpoints. The last option searches each selected checkpoint independently. Select Search POIs, then review, filter or show results on the map."
+        ]
+      },
+      {
+        "kind": "h3",
+        "items": [
+          "Coverage and data limitations"
         ]
       },
       {
         "kind": "p",
         "items": [
-          "Discovery alone does not reroute the track. Route coordinates are sent to the configured Overpass service. OpenStreetMap data may be incomplete or outdated; distances from the route are straight-line estimates, not road detours. Verify access, opening hours, and supplies independently."
+          "Complete means all requested route sections were searched, not that every real-world facility was found. Partial indicates gaps or truncation; try a shorter interval, fewer checkpoints or types, or smaller radius. Unavailable or failed means coverage, freshness, provider or response verification prevented the search. Route sections are geographic subdivisions, not counts of search providers."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "ERP selects administrator-approved providers based on route geography, not device location or map tile provider. An alternate may cover a failed section, but it may use the same OpenStreetMap data. No guarantee of global coverage or current facilities. Limits include 20,000 route points, 5,000 km, four upstream attempts per enhanced search and 500 candidates; polar and date-line-crossing enhanced searches are unsupported."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Both modes transmit selected geometry to the API and configured services. Distances are geographic proximity, not riding distances. Independently verify access, opening hours and supplies. An unmapped or differently classified place may not appear; use Modify Route with a custom or map-selected destination."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Discovering or selecting a POI does not create a checkpoint or change route geometry. Only explicitly planned stops affect Auto Compute. Open the ? next to Point of interest discovery for more details."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "help-poi-insertion",
+    "title": "Add a planned stop at a discovered POI",
+    "category": "Route modification",
+    "keywords": [
+      "add new stop",
+      "insert",
+      "out and back",
+      "direct",
+      "relocate",
+      "occurrence",
+      "preview",
+      "apply"
+    ],
+    "summary": "Add a new checkpoint at a discovered place without having to relocate an existing checkpoint.",
+    "blocks": [
+      {
+        "kind": "p",
+        "items": [
+          "Select a discovered facility, then Add new stop. Review route passages if the route passes the place more than once. Choose a direct checkpoint if the location is within 1 metre of the route, or an out-and-back cycling detour returning to the same route occurrence."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Choose the checkpoint name, type and stop duration. Calculate and preview the result. Check the added riding distance, target distance, elevation limitations and provider warnings. A detour requires production cycling routing for Apply; test geometry is preview only."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Apply saves the new checkpoint and any verified geometry change. Cancel leaves the original route unchanged. Rest stops and aid stations can be adjusted by Auto Compute; Split and Finish stop durations remain fixed."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "For relocation instead, choose Modify existing checkpoint. The clicked POI is preselected; the destination selector also supports proximity filtering when choosing from discovered places."
         ]
       }
     ]
@@ -446,7 +649,13 @@ export const helpTopics: HelpTopic[] = [
           "Ride with GPS: account and pinned route browsing, source and visibility filters, and direct import by route URL or ID are available when the secure integration API is configured. Restricted routes require provider authorization. Imported routes are saved locally in this browser; writing routes back to Ride with GPS is not supported.",
           "My Routes: locally saved route library is available in this browser. Hosted route storage and transfers are planned.",
           "Hosted mode: the API can run with or without the optional database. Ride with GPS and Rest Stop Discovery require the API and appropriate configuration. ERP account authentication and hosted route saving/loading are not implemented. Do not assume routes are being saved to a hosted account.",
-          "Places along route: Rest Stop Discovery is available when the API and Overpass service are reachable."
+          "Places along route: Traditional Rest Stops requires the API and reachable Overpass service. Enhanced POI Discovery also requires approved geographic provider coverage and can return partial results."
+        ]
+      },
+      {
+        "kind": "p",
+        "items": [
+          "Auto Compute runs in your browser. Generated geographic assets support route-derived time zones and fixed-local nighttime pacing. It requires no configured POI or production routing provider."
         ]
       }
     ]
@@ -665,7 +874,7 @@ export const helpTopics: HelpTopic[] = [
   },
   {
     "id": "help-release",
-    "title": "What is new in v1.2.0",
+    "title": "What is new in v1.3.0",
     "category": "Reference",
     "keywords": [
       "release",
@@ -673,26 +882,32 @@ export const helpTopics: HelpTopic[] = [
       "enhancements",
       "searchable",
       "help",
-      "elevation"
+      "elevation",
+      "auto compute",
+      "poi",
+      "nighttime"
     ],
-    "summary": "Localized cycling route modifications, map-selected destinations, occurrence-aware anchors, calculation and preview, durable Apply and Undo, and a collapsible elevation profile are included.",
+    "summary": "Auto Compute, Enhanced POI Discovery, new-stop route insertion, checkpoint-list folding and consistent numeric display precision.",
     "blocks": [
       {
         "kind": "p",
         "items": [
-          "Localized cycling route modifications, map-selected destinations, occurrence-aware anchors, calculation and preview, durable Apply and Undo, and a collapsible elevation profile are included."
+          "Auto Compute, Enhanced POI Discovery, new-stop route insertion, checkpoint-list folding and consistent numeric display precision."
+        ]
+      },
+      {
+        "kind": "ul",
+        "items": [
+          "Calculate and compare pacing strategies with rider limits, automatic nighttime determination, checkpoint time constraints and optional terrain-aware pacing. Apply a verified plan or restore the prior plan with Undo Auto Compute.",
+          "Discover 36 mapped facility types in six categories with seven presets and three geographic search scopes. Automatic provider selection and bounded failover report coverage gaps.",
+          "Add new stops directly or by a cycling out-and-back; discover and preview without changing the route.",
+          "Collapse the checkpoint list to reduce scrolling. Modify Route and Print checkpoints use primary blue styling."
         ]
       },
       {
         "kind": "p",
         "items": [
-          "The amber Undo button emphasizes restoration availability. Persistence coordination protects concurrent edits and workspace saves."
-        ]
-      },
-      {
-        "kind": "p",
-        "items": [
-          "Search Help by topic, keyword or multiple partial words. Clear the search to browse all categories. Select a result to jump to its topic."
+          "Localized route modification, elevation profile, searchable Help, browser persistence and Ride with GPS import remain available from previous releases."
         ]
       }
     ]

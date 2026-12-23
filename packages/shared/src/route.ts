@@ -1,3 +1,5 @@
+import type { RoutePlanningConfigV1, AppliedScheduleV1 } from './planning'
+
 /** GeoJSON position in [longitude, latitude] order. */
 export type Position = [number, number]
 export type CheckpointType = 'split' | 'rest' | 'aid_station' | 'finish'
@@ -46,4 +48,7 @@ export interface RoutePlan {
   startDate: string
   /** Display preference for estimated arrival and departure times. */
   clockFormat: ClockFormat
+  /** Optional route-scoped planning configuration; absent on legacy routes. */
+  planning?: RoutePlanningConfigV1
+  appliedSchedule?: AppliedScheduleV1
 }

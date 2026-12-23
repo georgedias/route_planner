@@ -1,9 +1,10 @@
 # Endurance Route Planner (ERP)
 
-**v1.2.0 — Consolidated Route Modification and Searchable Help (release candidate).** Previous stable: v1.1.0. [Previous official release](https://github.com/georgedias/route_planner/releases/tag/v1.1.0). Previous stable releases: v1.0.0 and v1.0.1.
-
+**v1.3.0 — Auto Compute and Enhanced POI Discovery.** See [GitHub Releases](https://github.com/georgedias/route_planner/releases) for published versions, release notes and release history.
 
 A Vue 3 and TypeScript application for planning endurance cycling routes, checkpoint schedules, riding speeds and stops. The npm-workspaces monorepo includes a NestJS API for integrations and optional PostgreSQL/PostGIS infrastructure. Route planning calculations remain in the frontend.
+
+Auto Compute executes its computationally intensive schedule optimization in a dedicated Web Worker, separate from the browser's main user-interface thread. It evaluates candidate pacing and stop-duration plans against the captured route, time limit, desired finish buffer and configured rider constraints, including nighttime pacing, terrain adjustments and checkpoint time constraints. This allows the interface to remain responsive and the rider to cancel a calculation. Search limits and a watchdog bound the amount of work; a result may be a verified feasible plan without a proof that it is the global optimum. Computation does not alter the active route until the rider explicitly applies a verified, current result. No remote optimization service or server-side route storage is required.
 
 ## Current capabilities
 
@@ -17,8 +18,11 @@ A Vue 3 and TypeScript application for planning endurance cycling routes, checkp
 - Import-only Ride with GPS OAuth integration and OpenStreetMap rest stop discovery through the API.
 - Localized road-following cycling modifications with discovered or custom destinations, preview, durable Apply and single-level Undo.
 - Collapsible elevation profile with gain, loss, minimum and maximum statistics.
+- Auto Compute: compare and optimize moving speeds and rest durations with finish-time, nighttime, terrain and checkpoint constraints; review before Apply and restore the previous plan with session-scoped Undo.
+- Enhanced POI Discovery: six categories, 36 facility types, seven presets, configurable geographic scopes, unit-aware radii and bounded, coverage-qualified provider selection.
+- Add a new checkpoint directly on the route or via a validated cycling out-and-back to a discovered facility, without requiring an existing checkpoint.
+- Collapsible checkpoint list, contextual help, consistent action buttons and display precision of at most two decimal places for distance, speed and numeric durations.
 - Categorized, searchable in-application Help with keyword synonyms and highlighted matches.
-
 - Optional privacy-oriented web traffic and performance analytics for configured production deployments.
 
 For detailed workflows, search **? Help** in the application.
@@ -99,7 +103,7 @@ The initial public deployment is at https://endurance-route-planner.onrender.com
 
 Render uses `/healthz` for readiness. See the [API configuration and security guidance](apps/api/README.md) and [frontend workspace guidance](apps/web/README.md).
 
-### Geographic time-zone assets (v1.3.0 release preparation)
+### Geographic time-zone assets
 
 Auto Compute uses versioned IANA clock rules and a separate geographic polygon dataset for route-derived time zones and fixed-local nighttime pacing. The generated polygon directory is deliberately excluded from Git. On a clean Render Docker build, a separate build stage downloads the pinned Timezone Boundary Builder 2026f archive over HTTPS, verifies it through `scripts/build-geographic-data.py` (archive, license and generated manifest SHA-256), and copies only the resulting same-origin assets into the web build. The build fails if generation or the complete public-to-dist asset comparison fails. The final runtime image needs neither Python nor the original archive. See the included `planning-geography/NOTICE.txt` and `ODbL-1.0` for attribution and licensing.
 
@@ -113,7 +117,8 @@ npm run test:planning-geography-data
 The generator requires Python 3.11 or later and refuses to overwrite an existing output directory. Keep generated files out of Git. The real-data test suite is separate from the normal regression suite; run both before release. For a clean hosted build rehearsal:
 
 ```cmd
-docker build -f deployment/render/Dockerfile -t erp:v1.3.0-candidate .
+for /f %i in ('git rev-parse HEAD') do set "ERP_CANDIDATE_COMMIT=%i"
+docker build --build-arg RENDER_GIT_COMMIT=%ERP_CANDIDATE_COMMIT% -f deployment/render/Dockerfile -t erp:v1.3.0-candidate .
 ```
 
 This command builds only a local image. It does not deploy or change Render. After a controlled deployment, verify that `/planning-geography/manifest.json`, its referenced zone assets and license/notice are served, and test automatic start-zone selection and fixed-local nighttime pacing with known routes.
@@ -151,7 +156,17 @@ Open `http://localhost:4173`. The build script selects hosted mode and embeds `h
 
 ## Checkpoint planning
 
-Create and manage checkpoints, segment speeds and stop durations. See **? Help** for detailed planning and checkpoint replacement workflows.
+Create and manage checkpoints, segment speeds and stop durations. Expand the checkpoint list for edit/delete actions; the Add controls and Checkpoint details table remain visible when collapsed.
+
+### Auto Compute
+
+1. Import or open a route, review its actual GPS distance and configure the ride start date/time and time limit. Auto Compute evaluates the full GPS track; it cannot shorten or extend the route to match an independent target distance.
+2. Open Auto Compute, select Balanced speed and rest, Speed only, Rest only, or Assess existing plan. Set the desired finish buffer and rider pacing limits. Eligible rest stops and aid stations can be adjusted; Split and Finish stop durations remain fixed.
+3. Review the start time zone, automatic sunset/sunrise (default), optional fixed local nighttime interval and maximum night moving speed. Resolve ambiguous start times explicitly. Elevation-aware pacing is optional; insufficient elevation coverage can block it. Select each checkpoint to configure any locks or arrival/departure constraints.
+4. Validate configuration, calculate, and review the comparison, time-limit and buffer status, and diagnostics. The bounded search may not establish feasibility or prove the exact fastest plan; that is not proof that no feasible plan exists. Assess-only, unverified, stale, or objective-missing results cannot be applied.
+5. Apply a verified result (confirm per-segment speeds when required) to save the active plan. Use My Routes to update a saved library copy. Undo Auto Compute above Checkpoint details restores the previous plan; Undo is single-level and session-scoped, and subsequent route edits can invalidate it.
+
+Auto Compute does not require a routing or discovery API. Route-derived geographic time-zone lookup and fixed-local nighttime pacing require the generated geography assets. All calculations are planning estimates, not a promise of completion or safe riding conditions. See [Auto Compute design Wiki](https://github.com/georgedias/route_planner/wiki/Auto-Compute) and **? Help**.
 
 ## Environment configuration
 
@@ -168,6 +183,11 @@ Create and manage checkpoints, segment speeds and stop durations. See **? Help**
 | `ORS_ROUTING_ENABLED` | API environment | Enable production cycling routing |
 | `ORS_API_KEY` / `HEIGIT_API_KEY` | API environment | Server-side routing credential |
 | `ORS_BASE_URL` | API environment | Official routing base URL (default `https://api.heigit.org/openrouteservice`) |
+| `ERP_POI_OVERPASS_PROVIDERS` | API environment | Ordered JSON registry of operator-approved HTTPS endpoints and geographic coverage |
+| `ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS` | API environment | Optional maximum permitted OSM data age (1–8760 whole hours) |
+| `ERP_POI_DIAGNOSTICS` | API environment | Optional per-attempt diagnostics without query geometry or response bodies; default off |
+
+Enhanced discovery is unavailable without a qualified provider. The [API README](apps/api/README.md#enhanced-poi-discovery--approved-provider-registry) documents registry syntax, legacy compatibility, coverage, provider qualification and local smoke probes. Configure approved runtime values on the API host (Render Environment for the hosted service), not in frontend settings or Git. Restart the API after a change. Traditional Rest Stops has separate Overpass configuration.
 
 For the Render Docker deployment, set the two analytics variables in the service environment and rebuild the image to enable analytics. Do not use an ORS credential as the analytics token. See application Help for privacy details.
 
@@ -218,6 +238,7 @@ For complete local verification, run:
 
 ```sh
 npm run verify
+npm run test:planning-geography-data
 npm run test:report
 ```
 
@@ -241,15 +262,22 @@ The profile menu shows Guest or the authenticated Ride with GPS display name. Co
 
 At startup ERP attempts to resolve account identity before restoring the workspace. If identity lookup fails, it loads Guest and displays a warning; reload to retry. Open tabs retain their original workspace until reload. Settings remain browser-wide. Storage is scoped to origin and browser profile, is not encrypted by ERP, and is not a security boundary. Use separate browser profiles on shared computers; export important routes before clearing site data. No cross-device synchronization or server route storage is implemented. The profile menu includes a privacy notice explaining cookies, browser storage and upstream map/discovery requests.
 
-### Rest Stop Discovery
+### Point of interest discovery
 
-Search the route corridor for convenience stores/supermarkets, fuel stations, cafés/restaurants, public toilets and drinking-water points at radii of 500 m, 1 km, 2 km or 5 km. Results are shown on the map and discovery panel. Adding a result as a checkpoint does not alter the route geometry. Modify Route is a separate explicit workflow.
+**Traditional Rest Stops** remains the default. Search the sampled route for convenience stores/supermarkets, fuel stations, cafés/restaurants, public toilets and drinking water. Radii are 500 m, 1 km, 2 km and 5 km, shown in the current distance units. This mode uses the existing Overpass endpoint variables.
 
-The API uses configurable Overpass endpoints (`OVERPASS_API_URLS`, legacy `OVERPASS_API_URL`, and `OVERPASS_USER_AGENT`), bounded retries, a five-minute in-memory cache and a six-upstream-attempts-per-minute limit per process. Route coordinates are transmitted to the configured service. Distances are straight-line estimates, not road detours; mapped amenities and opening hours may be incomplete or outdated.
+**Enhanced POI Discovery** supports six categories (food and hydration, medical and emergency, accommodation and rest, cycling services, public transportation, general services) and 36 mapped entity types. Select one of seven presets or individual types. Search the entire route, between checkpoints, or around selected checkpoints independently. Standard radii are 0.25, 0.50, 1.00, 2.00 and 5.00 miles (converted for kilometres); restoring defaults retains the traditional 1 km physical radius.
+
+- An operator-approved provider registry chooses an eligible endpoint for each buffered route section, with bounded failover, freshness checks and explicit complete/partial/unavailable outcomes.
+- Up to 20,000 points, 5,000 km, four upstream attempts including retries, and 500 candidates per enhanced search. Longer searches can return partial results. Both modes share the upstream rate limit; polar and date-line-crossing enhanced search scopes are unsupported.
+- Clicking or discovering a place does not modify the route. Choose Add new stop to insert a checkpoint at a selected route occurrence, directly if within 1 m of the route, or via a calculated out-and-back. Alternatively use Modify existing checkpoint for relocation. Off-route Apply requires production cycling routing, and valid preview/persistence; test geometry cannot be applied.
+- Discovery is not a live business directory. A complete empty search means no matching mapped places returned, not that no facility exists. Distance is geographic proximity, not riding distance. Verify supplies, opening hours and access independently; use a manually selected destination when a known place is missing.
+
+Only explicitly planned stops participate in Auto Compute. Selected search geometry is sent to the API and configured providers; keep OSM attribution visible. See the [POI Discovery design Wiki](https://github.com/georgedias/route_planner/wiki/POI-Discovery) and [API configuration](apps/api/README.md#enhanced-poi-discovery--approved-provider-registry).
 
 ## Architecture and deployment status
 
-`packages/shared/src/route.ts` defines the shared domain model. The Vue/Pinia route store is the single planning calculation engine. Canonical distances and speeds are kilometres and kilometres/hour; conversion occurs at the UI boundary. The optional database foundation does not provide hosted account-owned route storage.
+`packages/shared/src/route.ts` defines the shared domain model. The Vue/Pinia route store is the source of truth for route state. Auto Compute uses versioned planning contracts, immutable snapshots, time-dependent simulation, bounded optimization and a dedicated Web Worker; verified Apply and Undo use durable route transactions. Canonical distances and speeds are kilometres and kilometres/hour; conversion occurs at the UI boundary. The optional database foundation does not provide hosted account-owned route storage.
 
 Build the API container from the repository root with `docker build -f apps/api/Dockerfile .`. Configure `PORT`, `WEB_ORIGIN`, optional database variables and integration secrets in the hosting environment. Use HTTPS and appropriate operational security controls. Public planning and individual Ride with GPS OAuth are supported, but ERP does not provide general server-side user accounts or account-owned route storage. Review production security and operational controls before expanding public usage.
 

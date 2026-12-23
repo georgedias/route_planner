@@ -20,10 +20,10 @@ async function jump(id: string) {
     <section id="help-home" class="help-hero panel" tabindex="-1">
       <span class="section-label">ENDURANCE ROUTE PLANNER</span>
       <h1>Help &amp; User Guide</h1>
-      <p>Learn how to plan endurance routes, checkpoints, schedules and route modifications.</p>
+      <p>Learn how to plan endurance routes, optimize pacing, discover places and modify routes.</p>
       <label for="help-search">Search Help by topic or keyword</label>
       <div class="help-search">
-        <input id="help-search" ref="searchInput" v-model="query" type="search" placeholder="Try undo, GPX, or cycling route" @keydown.esc.prevent="clearSearch" />
+        <input id="help-search" ref="searchInput" v-model="query" type="search" placeholder="Try Auto Compute, POI, or GPX" @keydown.esc.prevent="clearSearch" />
         <button type="button" class="secondary-btn" @click="clearSearch">Clear search</button>
       </div>
       <p role="status" aria-live="polite">{{ results.length }} {{ results.length === 1 ? 'topic' : 'topics' }} {{ searching ? 'found' : 'available' }}</p>

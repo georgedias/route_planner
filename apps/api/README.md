@@ -1,9 +1,6 @@
 # ERP API workspace
 
-**Maintenance candidate: 1.0.1 — Security hardening.** Production remains v1.0.0 until the candidate passes verification and deployment acceptance.
-
-
-NestJS REST API for Endurance Route Planner. The API supports health checks, import-only Ride with GPS OAuth and OpenStreetMap rest stop discovery. PostgreSQL/PostGIS is optional. See the [repository README](../../README.md) for the frontend and local production workflow.
+NestJS REST API for Endurance Route Planner. The API supports health checks, import-only Ride with GPS OAuth and OpenStreetMap Traditional Rest Stops and Enhanced POI Discovery. PostgreSQL/PostGIS is optional. See the [repository README](../../README.md) for the frontend and local production workflow.
 
 ## Development
 
@@ -33,6 +30,10 @@ npm run typecheck --workspace @endurance-route-planner/api
 
 On Windows, use `scripts\build-local-production.cmd` followed by `scripts\start-local-production-api.cmd` from the repository root. The latter sets `NODE_ENV=production`, port 3000, `WEB_ORIGIN=http://localhost:4173` and the local preview OAuth return URL. Start the frontend separately. For a container build, run `docker build -f apps/api/Dockerfile .` from the repository root.
 
+## Build and runtime metadata
+
+`GET /api/v1/version` returns HTTP 200 with `Cache-Control: no-store`. Fields: `name`, `version`, `buildDate` (UTC ISO timestamp or null), `commit` (Git revision or null), and `environment` (`hosted`, `production`, or `local`). No secrets are included. Published version history is available in [GitHub Releases](https://github.com/georgedias/route_planner/releases).
+
 ## Ride with GPS integration configuration
 
 The integration is import-only. Configure the following on the secure API host:
@@ -49,7 +50,7 @@ The integration is import-only. Configure the following on the secure API host:
 
 Generate the last two independently using `openssl rand -base64 32`. Keep all secrets out of frontend environment variables and source control. Register the exact callback URI with Ride with GPS. Set `WEB_ORIGIN` to the exact frontend origin(s), comma-separated if needed. Serve deployed services over HTTPS, preferably on same-site frontend and API domains.
 
-The API handles OAuth token exchange and read-only route listing/detail retrieval; the browser receives an encrypted HttpOnly session cookie. No route writes or synchronization are supported. This integration does not provide ERP account authentication or hosted route persistence. One registered OAuth client serves all users; individual users authorize their own Ride with GPS accounts, not their own developer credentials. The public Render deployment and database-disabled health response were confirmed on December 7, 2026, before the multi-user update. The subsequent five multi-user production acceptance checks passed by user report on December 7, 2026.
+The API handles OAuth token exchange and read-only route listing/detail retrieval; the browser receives an encrypted HttpOnly session cookie. No route writes or synchronization are supported. This integration does not provide ERP account authentication or hosted route persistence. One registered OAuth client serves all users; individual users authorize their own Ride with GPS accounts, not their own developer credentials.
 
 ### Account identity and workspace checks
 
@@ -58,6 +59,8 @@ The API handles OAuth token exchange and read-only route listing/detail retrieva
 ### Route library and security hardening
 
 `GET /api/v1/integrations/ridewithgps/routes` accepts `page`, `search`, `source` (`all`, `account`, `pinned`) and `visibility` (`all` or a provider visibility value). The service combines `/api/v1/routes.json` and `/api/v1/collections/pinned.json`, excludes activities, deduplicates by route ID, filters and sorts before returning pages of 10, 25, 50 or 100 (legacy default 100 when pageSize is omitted). Metadata includes pagination, warnings and visibility options. Account retrieval is bounded to 1,000 records; warnings indicate incomplete retrieval. `GET /api/v1/integrations/ridewithgps/routes/:id` retrieves an authorized route for import, including direct URL/ID imports. No general collection browsing is implemented.
+
+Route library requests may specify `pageSize=10|25|50|100` and `refresh=0|1`; invalid options return 400. Omitting pageSize retains legacy 100-route pages. The UI explicitly requests 25 by default. Example: `GET /api/v1/integrations/ridewithgps/routes?page=1&pageSize=25&source=all&visibility=all`. Authentication remains required; unauthenticated requests return 401. Eligible explicit-page-size requests use in-memory snapshots scoped to session, verified account and source, with 60-second TTL, up to 20 snapshots and 512 KiB serialized data per snapshot. Identity is validated before reuse. Refresh bypasses completed snapshots; identical in-flight retrievals may coalesce. Disconnect and authorization failures invalidate relevant snapshots; incomplete retrievals retain warnings and are not cached as complete. This is not durable route storage or a distributed cache.
 
 OAuth state expires after ten minutes; encrypted sessions have a server-enforced 30-day maximum. Upstream requests are bounded by timeouts. Disconnect requires a trusted Origin and `x-erp-request: 1`; the response distinguishes local disconnection from confirmed revocation. Production cookies use Secure, HttpOnly and SameSite=Lax. Prefer same-origin deployment or compatible same-site HTTPS domains; cross-site cookie behavior remains a deployment acceptance requirement. Both secrets must be independent base64-encoded 32-byte values. OAuth configuration is required when using the integration, not for basic API startup.
 
@@ -90,9 +93,11 @@ Configure `OVERPASS_API_URLS` as a comma-separated endpoint list and `OVERPASS_U
 
 Transient HTTP failures (408, 429, 500, 502, 503 and 504), timeouts, connection errors and unreadable upstream responses trigger bounded retries with exponential backoff and jitter. Each actual upstream attempt counts toward the limit of six requests per minute per API process, including failover. Successful results, including empty sets, are cached in memory for five minutes. Restarting the API clears the cache and counter.
 
-Route coordinates are sent to the configured Overpass service. OpenStreetMap data may be incomplete or stale; mapped opening-hours text is not a live open/closed status. Distance from the route is a straight-line estimate, not a road detour. Keep OpenStreetMap attribution visible. Hosted Overpass acceptance testing remains pending.
+Route coordinates are sent to the configured Overpass service. OpenStreetMap data may be incomplete or stale; mapped opening-hours text is not a live open/closed status. Distance from the route is a straight-line estimate, not a road detour. Keep OpenStreetMap attribution visible. Traditional and Enhanced POI production smoke testing remains part of the deployment acceptance gate.
 
 ## Enhanced POI Discovery — approved provider registry
+
+For the existing Render service, configure the approved provider JSON and any optional freshness or diagnostic settings in the service runtime Environment. Leave the registry blank until coverage and usage policy have been qualified; an explicit empty JSON array disables Enhanced POI Discovery. The browser does not configure endpoints. No production endpoint is enabled by this release documentation.
 
 `POST /api/v1/pois/search` uses an optional ordered, API-side registry, configured with `ERP_POI_OVERPASS_PROVIDERS` (JSON array, maximum eight providers). Each entry has a unique safe diagnostic `id`, an approved HTTPS `endpoint` without credentials/query/fragment, and `coverage`: one of `"global"`, a qualified rectangle `[west, south, east, north]` in decimal degrees, or `{"rectangles":[[west,south,east,north],...]}` (1–32 explicitly qualified rectangles for a single endpoint).
 
@@ -155,7 +160,7 @@ node scripts/probe-poi-worldwide.cjs kansas
 
 Run one sample at a time, waiting at least 60 seconds between invocations and respecting any longer provider cooldown. Other sample names: `coldwater`, `london`, `lisbon`, `paris`, `tokyo`, `sydney`, `sao-paulo`, `nairobi`, `guatemala-city`. An optional final argument selects a different local API port. The probe uses `ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS` if set in its own command prompt, otherwise 168 hours. Run from a separate command prompt while the API is running. A probe PASS qualifies that particular test response only; international route, provider boundary, freshness, failover and hosted network verification remain necessary.
 
-**Render deployment**: add the approved one-line JSON registry as `ERP_POI_OVERPASS_PROVIDERS` in the API Web Service's Environment settings (plain JSON value, not a shell command); use `ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS=168` initially and `ERP_POI_DIAGNOSTICS=false` for normal production. Use Save only until the planned controlled v1.3.0 deploy. Verify provider terms, actual extract coverage, privacy notice, permitted load and live probe evidence before release. The shared upstream budget is per API process, not a distributed limit; any future multi-instance scaling requires a coordinated capacity and rate-limit review. [Render environment configuration](https://render.com/docs/configure-environment-variables).
+**Render deployment**: add the approved one-line JSON registry as `ERP_POI_OVERPASS_PROVIDERS` in the API Web Service's Environment settings (plain JSON value, not a shell command); use `ERP_POI_OVERPASS_MAX_DATA_AGE_HOURS=168` initially and `ERP_POI_DIAGNOSTICS=false` for normal production. Use Save only until the planned controlled deployment. Verify provider terms, actual extract coverage, privacy notice, permitted load and live probe evidence before release. The shared upstream budget is per API process, not a distributed limit; any future multi-instance scaling requires a coordinated capacity and rate-limit review. [Render environment configuration](https://render.com/docs/configure-environment-variables).
 
 ## Security and readiness
 
@@ -166,11 +171,3 @@ This is not a general-purpose multi-tenant route-storage API. Browser workspaces
 ## Optional managed PostgreSQL on Render
 
 The Blueprint does not provision a database. For optional database infrastructure, create a managed PostgreSQL instance in the same region and enable PostGIS with administrative credentials (`CREATE EXTENSION IF NOT EXISTS postgis;`). Create a separate restricted login role with a strong password, no superuser, createdb or createrole privileges, and grant CONNECT on the database, USAGE on public and SELECT on public.spatial_ref_sys for the health check. Review public database and schema privileges before restricting them, especially on a shared database. Use the restricted role's internal connection URL as `DATABASE_URL`; use `DATABASE_SSL=false` only on an appropriately protected private network. The existing TLS option disables certificate verification, so do not use it as a secure external database connection without correcting that configuration. Restrict external database access. Redeploy and check `/api/v1/health` for `database: connected` and `postgis: true`. Remove `DATABASE_URL` and redeploy to disable database use. This infrastructure does not synchronize browser routes.
-
-## v1.1.0 API additions
-
-`GET /api/v1/version` returns HTTP 200 with `Cache-Control: no-store`. Fields: `name`, `version`, `buildDate` (UTC ISO timestamp or null), `commit` (Git revision or null), and `environment` (`hosted`, `production`, or `local`). The deployed v1.1.0 response identifies environment `hosted`, revision `998bd3c331150b655b8e2ecf099c52a9f0580c19` and build date `2026-12-10T20:03:05.027Z`. No secrets are included.
-
-Route library requests may specify `pageSize=10|25|50|100` and `refresh=0|1`; invalid options return 400. Omitting pageSize retains legacy 100-route pages. The UI explicitly requests 25 by default. Example: `GET /api/v1/integrations/ridewithgps/routes?page=1&pageSize=25&source=all&visibility=all`. Authentication remains required; unauthenticated requests return 401. Eligible explicit-page-size requests use in-memory snapshots scoped to session, verified account and source, with 60-second TTL, up to 20 snapshots and 512 KiB serialized data per snapshot. Identity is validated before reuse. Refresh bypasses completed snapshots; identical in-flight retrievals may coalesce. Disconnect and authorization failures invalidate relevant snapshots; incomplete retrievals retain warnings and are not cached as complete. This is not durable route storage or a distributed cache.
-
-[Stable release v1.1.0](https://github.com/georgedias/route_planner/releases/tag/v1.1.0)
